@@ -119,10 +119,10 @@ export default function MeetingHistoryView({
               </div>
             </div>
             <div className="text-2xl font-extrabold text-slate-900">
-              {stats.totalHours}
+              {stats.totalDurationFormatted}
             </div>
-            <p className="text-[11px] text-slate-400 font-medium">
-              Đã chuyển thành văn bản Whisper
+            <p className="text-[11px] text-slate-500 font-medium">
+              {stats.avgDurationText}
             </p>
           </div>
 
@@ -130,17 +130,17 @@ export default function MeetingHistoryView({
           <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-sm space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-500">
-                Hoàn thành Action Items
+                Biên bản AI sẵn sàng
               </span>
               <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
                 <CheckCircle2 className="w-4 h-4" />
               </div>
             </div>
             <div className="text-2xl font-extrabold text-slate-900">
-              {stats.actionItemRate}
+              {stats.readyPercent}
             </div>
             <p className="text-[11px] text-emerald-600 font-medium">
-              17 / 20 việc đã được xử lý
+              {stats.readyRateText}
             </p>
           </div>
 

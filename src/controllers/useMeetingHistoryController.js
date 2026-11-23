@@ -139,19 +139,73 @@ export default function useMeetingHistoryController(currentUser) {
     }
   };
 
-  // Thống kê số liệu động theo Firestore
+  // Thống kê số liệu động thực tế từ dữ liệu Firestore
   const stats = useMemo(() => {
     const total = meetings.length;
     const readyCount = meetings.filter((m) => m.status === 'ready').length;
     const processingCount = meetings.filter((m) => m.status === 'processing').length;
 
+    // 1. Tính tổng thời lượng thực tế của tất cả cuộc họp (tính bằng giây)
+    const totalSeconds = meetings.reduce((acc, m) => {
+      return acc + parseDurationToSeconds(m.duration);
+    }, 0);
+
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const remainingSeconds = totalSeconds % 60;
+
+    let totalDurationFormatted = '0 phút';
+    if (totalSeconds > 0) {
+      if (totalMinutes === 0) {
+        totalDurationFormatted = `${totalSeconds} giây`;
+      } else if (totalMinutes < 60) {
+        totalDurationFormatted =
+          remainingSeconds > 0
+            ? `${totalMinutes} phút ${remainingSeconds}s`
+            : `${totalMinutes} phút`;
+      } else {
+        const hours = Math.floor(totalMinutes / 60);
+        const mins = totalMinutes % 60;
+        totalDurationFormatted =
+          mins > 0 ? `${hours} giờ ${mins} phút` : `${hours} giờ`;
+      }
+    }
+
+    // Thời lượng trung bình mỗi cuộc họp
+    const avgSeconds = total > 0 ? Math.round(totalSeconds / total) : 0;
+    const avgMinutes = Math.round(avgSeconds / 60);
+    const avgDurationText =
+      total === 0
+        ? 'Chưa có cuộc họp'
+        : avgMinutes > 0
+        ? `Trung bình ~${avgMinutes} phút/cuộc họp`
+        : avgSeconds > 0
+        ? `Trung bình ~${avgSeconds}s/cuộc họp`
+        : 'Chưa phát sinh thời lượng';
+
+    // 2. Tỷ lệ biên bản AI hoàn thành thực tế
+    const readyPercent = total > 0 ? Math.round((readyCount / total) * 100) : 0;
+    const readyRateText = `${readyCount} / ${total} biên bản đã xử lý`;
+
+    // 3. Dung lượng âm thanh lưu trữ thực tế (chuẩn WAV 16kHz mono: ~1.88 MB/phút)
+    const storageMb =
+      totalSeconds > 0 ? ((totalSeconds / 60) * 1.88).toFixed(1) : '0.0';
+    const storageFormatted =
+      parseFloat(storageMb) >= 1024
+        ? `${(parseFloat(storageMb) / 1024).toFixed(2)} GB`
+        : `${storageMb} MB`;
+
     return {
       totalMeetings: total,
-      totalHours: `${total * 30} phút`,
+      totalHours: totalDurationFormatted, // Giữ tương thích ngược
+      totalDurationFormatted,
+      totalSeconds,
+      avgDurationText,
       readyCount,
       processingCount,
-      actionItemRate: total > 0 ? '100%' : '0%',
-      storageUsed: `${(total * 18.5).toFixed(1)} MB`,
+      actionItemRate: `${readyPercent}%`, // Giữ tương thích ngược
+      readyPercent: `${readyPercent}%`,
+      readyRateText,
+      storageUsed: storageFormatted,
     };
   }, [meetings]);
 

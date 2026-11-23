@@ -14,6 +14,7 @@ import {
   generateMeetingSummaryWithGemini,
   saveMeetingSummaryToFirestore,
 } from '../services/aiService';
+import { updateMeetingDurationInFirestore } from '../services/meetingsService';
 
 export default function useMeetingRoomController({
   onMeetingFinished,
@@ -388,6 +389,19 @@ export default function useMeetingRoomController({
     // 2. Dừng nhận diện giọng nói & thu thập toàn bộ Transcript
     const finalTranscripts = liveSpeechRecognizer.stop();
 
+    // Tính toán thời lượng thực tế của cuộc họp
+    const actualSeconds = Math.max(
+      seconds,
+      Math.round(audioResult?.durationSeconds || 0)
+    );
+    const finalFormattedTime = `${String(Math.floor(actualSeconds / 60)).padStart(
+      2,
+      '0'
+    )}:${String(actualSeconds % 60).padStart(2, '0')}`;
+
+    // Lưu ngay thời lượng thực tế lên Firestore
+    updateMeetingDurationInFirestore(roomId, finalFormattedTime, actualSeconds).catch(() => {});
+
     // 3. Sau khi ghi âm xong mới giải phóng Camera và Micro
     if (cleanupRef.current) {
       try {
@@ -434,8 +448,11 @@ export default function useMeetingRoomController({
           hostName: speakerName,
         });
 
-        // Lưu biên bản thông minh vào Cloud Firestore
-        await saveMeetingSummaryToFirestore(roomId, aiSummary, transcriptsToProcess);
+        // Lưu biên bản thông minh vào Cloud Firestore kèm thời lượng thực tế
+        await saveMeetingSummaryToFirestore(roomId, aiSummary, transcriptsToProcess, {
+          duration: finalFormattedTime,
+          durationSeconds: actualSeconds,
+        });
 
         setTimeout(() => {
           setIsProcessingAI(false);
@@ -445,6 +462,11 @@ export default function useMeetingRoomController({
         }, 800);
       } catch (aiErr) {
         console.warn('[AI] Lỗi xử lý biên bản AI:', aiErr);
+        // Lưu thời lượng ngay cả khi AI gặp sự cố
+        try {
+          await updateMeetingDurationInFirestore(roomId, finalFormattedTime, actualSeconds);
+        } catch (durErr) {}
+
         setIsProcessingAI(false);
         if (onMeetingFinished) {
           onMeetingFinished(roomId, audioResult);

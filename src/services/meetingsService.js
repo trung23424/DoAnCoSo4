@@ -202,3 +202,27 @@ export const getMeetingDetailsFromFirestore = async (meetingId) => {
   }
 };
 
+/**
+ * 5. Cập nhật thời lượng cuộc họp vào Cloud Firestore
+ */
+export const updateMeetingDurationInFirestore = async (
+  meetingId,
+  durationStr,
+  durationSeconds = 0
+) => {
+  if (!meetingId) return;
+  try {
+    const meetingRef = doc(db, 'meetings', meetingId);
+    await setDoc(
+      meetingRef,
+      {
+        duration: durationStr || '00:00',
+        durationSeconds: durationSeconds,
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('Lỗi cập nhật duration cuộc họp:', err);
+  }
+};
+

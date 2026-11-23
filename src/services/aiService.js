@@ -553,7 +553,7 @@ function generateContextualFallbackSummary(transcriptList, meetingTitle, hostNam
  * @param {Object} aiSummary - { executive, decisions, actionItems }
  * @param {Array} transcript - Danh sách lời thoại
  */
-export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transcript = []) {
+export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transcript = [], extraData = {}) {
   if (!meetingId) return;
 
   const finalExecutive =
@@ -583,33 +583,41 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
   try {
     // 1. Cập nhật vào collection 'meetings'
     const meetingRef = doc(db, 'meetings', meetingId);
-    await setDoc(
-      meetingRef,
-      {
-        summary: finalSummary,
-        transcript: transcript || [],
-        status: 'completed',
-        summaryStatus: 'AI Minutes ready',
-        hasAiSummary: true,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const meetingPayload = {
+      summary: finalSummary,
+      transcript: transcript || [],
+      status: 'completed',
+      summaryStatus: 'AI Minutes ready',
+      hasAiSummary: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (extraData?.duration) {
+      meetingPayload.duration = extraData.duration;
+    }
+    if (typeof extraData?.durationSeconds === 'number') {
+      meetingPayload.durationSeconds = extraData.durationSeconds;
+    }
+
+    await setDoc(meetingRef, meetingPayload, { merge: true });
 
     // 2. Cập nhật đồng bộ vào collection 'meeting_details'
     const detailsRef = doc(db, 'meeting_details', meetingId);
-    await setDoc(
-      detailsRef,
-      {
-        meetingId,
-        summary: finalSummary,
-        transcript: transcript || [],
-        status: 'completed',
-        hasAiSummary: true,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const detailsPayload = {
+      meetingId,
+      summary: finalSummary,
+      transcript: transcript || [],
+      status: 'completed',
+      hasAiSummary: true,
+      updatedAt: serverTimestamp(),
+    };
+    if (extraData?.duration) {
+      detailsPayload.duration = extraData.duration;
+    }
+    if (typeof extraData?.durationSeconds === 'number') {
+      detailsPayload.durationSeconds = extraData.durationSeconds;
+    }
+
+    await setDoc(detailsRef, detailsPayload, { merge: true });
 
     console.log(`[Firestore] Đã lưu thành công biên bản AI cho cuộc họp ${meetingId}`);
     return true;
