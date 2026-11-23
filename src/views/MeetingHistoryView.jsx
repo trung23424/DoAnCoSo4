@@ -1,6 +1,7 @@
 import React from 'react';
 import Sidebar from './components/Sidebar';
 import MeetingCard from './components/MeetingCard';
+import DeleteConfirmModal from './components/DeleteConfirmModal';
 import useMeetingHistoryController from '../controllers/useMeetingHistoryController';
 import { exportMeetingToPDF, exportMeetingToWord } from '../services/exportService';
 import {
@@ -37,7 +38,11 @@ export default function MeetingHistoryView({
     setViewMode,
     stats,
     filteredMeetings,
-    handleDeleteMeeting,
+    meetingToDelete,
+    isDeleting,
+    handleRequestDelete,
+    handleConfirmDelete,
+    handleCancelDelete,
   } = useMeetingHistoryController(currentUser);
 
   return (
@@ -283,7 +288,7 @@ export default function MeetingHistoryView({
                 key={meeting.id}
                 meeting={meeting}
                 onViewSummary={onViewSummary}
-                onDelete={handleDeleteMeeting}
+                onDelete={handleRequestDelete}
                 onExportPDF={exportMeetingToPDF}
                 onExportWord={exportMeetingToWord}
               />
@@ -421,7 +426,7 @@ export default function MeetingHistoryView({
                             </button>
 
                             <button
-                              onClick={() => handleDeleteMeeting(meeting.id)}
+                              onClick={() => handleRequestDelete(meeting)}
                               title="Xóa cuộc họp"
                               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                             >
@@ -438,6 +443,16 @@ export default function MeetingHistoryView({
           </div>
         )}
       </div>
+
+      {/* Modal Xác nhận Xóa cuộc họp */}
+      <DeleteConfirmModal
+        isOpen={!!meetingToDelete}
+        onClose={handleCancelDelete}
+        onConfirm={handleConfirmDelete}
+        meetingTitle={meetingToDelete?.title}
+        meetingId={meetingToDelete?.id}
+        isDeleting={isDeleting}
+      />
     </div>
   );
 }

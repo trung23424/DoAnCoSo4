@@ -31,15 +31,41 @@ export default function useMeetingHistoryController(currentUser) {
     return () => unsubscribe && unsubscribe();
   }, [currentUser]);
 
-  // Xóa cuộc họp khỏi Cloud Firestore
-  const handleDeleteMeeting = async (id) => {
-    if (window.confirm('Bạn có chắc chắn muốn xóa cuộc họp này khỏi cơ sở dữ liệu?')) {
-      try {
-        await deleteMeetingFromFirestore(id);
-      } catch (err) {
-        console.warn('Lỗi khi xóa cuộc họp:', err);
-      }
-      setMeetings((prev) => prev.filter((m) => m.id !== id));
+  // Quản lý Modal xác nhận xóa
+  const [meetingToDelete, setMeetingToDelete] = useState(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  // Mở modal xác nhận xóa
+  const handleRequestDelete = (target) => {
+    if (!target) return;
+    if (typeof target === 'string') {
+      const found = meetings.find((m) => m.id === target);
+      setMeetingToDelete(found || { id: target, title: `Cuộc họp ${target}` });
+    } else {
+      setMeetingToDelete(target);
+    }
+  };
+
+  // Đóng modal xóa
+  const handleCancelDelete = () => {
+    if (isDeleting) return;
+    setMeetingToDelete(null);
+  };
+
+  // Xác nhận xóa khỏi Cloud Firestore
+  const handleConfirmDelete = async () => {
+    if (!meetingToDelete?.id) return;
+    const targetId = meetingToDelete.id;
+    setIsDeleting(true);
+
+    try {
+      await deleteMeetingFromFirestore(targetId);
+      setMeetings((prev) => prev.filter((m) => m.id !== targetId));
+    } catch (err) {
+      console.warn('Lỗi khi xóa cuộc họp:', err);
+    } finally {
+      setIsDeleting(false);
+      setMeetingToDelete(null);
     }
   };
 
@@ -103,6 +129,11 @@ export default function useMeetingHistoryController(currentUser) {
     stats,
     filteredMeetings,
     isLoading,
-    handleDeleteMeeting,
+    meetingToDelete,
+    isDeleting,
+    handleRequestDelete,
+    handleConfirmDelete,
+    handleCancelDelete,
+    handleDeleteMeeting: handleRequestDelete, // Giữ tương thích ngược
   };
 }
