@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Calendar,
   Clock,
@@ -7,6 +7,10 @@ import {
   FileText,
   Download,
   MoreHorizontal,
+  Copy,
+  Check,
+  Trash2,
+  Eye,
 } from 'lucide-react';
 
 export default function MeetingCard({
@@ -17,6 +21,35 @@ export default function MeetingCard({
   onExportWord,
 }) {
   const isReady = meeting.status === 'ready' || meeting.status === 'completed';
+
+  const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [copiedId, setCopiedId] = useState(false);
+  const menuRef = useRef(null);
+
+  // Tự động đóng menu khi nhấp chuột ra ngoài (click outside)
+  useEffect(() => {
+    function handleClickOutside(event) {
+      if (menuRef.current && !menuRef.current.contains(event.target)) {
+        setIsMenuOpen(false);
+      }
+    }
+    if (isMenuOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isMenuOpen]);
+
+  const handleCopyId = (e) => {
+    e.stopPropagation();
+    navigator.clipboard?.writeText(meeting.id);
+    setCopiedId(true);
+    setTimeout(() => {
+      setCopiedId(false);
+      setIsMenuOpen(false);
+    }, 1500);
+  };
 
   // Tách ngày / tháng từ format dd/mm/yyyy hoặc dd ThMM, yyyy
   const dateStr = meeting.date || '';
@@ -74,13 +107,108 @@ export default function MeetingCard({
             </div>
           </div>
 
-          <button
-            onClick={() => onDelete && onDelete(meeting.id)}
-            title="Tùy chọn / Xóa"
-            className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-          >
-            <MoreHorizontal className="w-4 h-4" />
-          </button>
+          {/* Action Dropdown Menu */}
+          <div className="relative" ref={menuRef}>
+            <button
+              onClick={() => setIsMenuOpen((prev) => !prev)}
+              title="Tùy chọn cuộc họp"
+              className={`p-1.5 rounded-xl transition-all cursor-pointer ${
+                isMenuOpen
+                  ? 'bg-slate-100 text-slate-800'
+                  : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100/80'
+              }`}
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
+
+            {/* Dropdown Popup */}
+            {isMenuOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-48 bg-white border border-slate-200/90 rounded-2xl shadow-xl py-1.5 z-30 animate-fade-in text-xs font-medium text-slate-700">
+                {/* 1. Xem biên bản AI */}
+                <button
+                  disabled={!isReady}
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    if (isReady && onViewSummary) onViewSummary(meeting.id);
+                  }}
+                  className={`w-full px-3.5 py-2 flex items-center gap-2 text-left transition-colors ${
+                    isReady
+                      ? 'hover:bg-blue-50/80 hover:text-blue-700 cursor-pointer'
+                      : 'opacity-40 cursor-not-allowed'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Xem biên bản AI</span>
+                </button>
+
+                {/* 2. Xuất PDF */}
+                <button
+                  disabled={!isReady}
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    if (isReady && onExportPDF) onExportPDF(meeting);
+                  }}
+                  className={`w-full px-3.5 py-2 flex items-center gap-2 text-left transition-colors ${
+                    isReady
+                      ? 'hover:bg-rose-50/80 hover:text-rose-700 cursor-pointer'
+                      : 'opacity-40 cursor-not-allowed'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Xuất file PDF</span>
+                </button>
+
+                {/* 3. Xuất Word */}
+                <button
+                  disabled={!isReady}
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    if (isReady && onExportWord) onExportWord(meeting);
+                  }}
+                  className={`w-full px-3.5 py-2 flex items-center gap-2 text-left transition-colors ${
+                    isReady
+                      ? 'hover:bg-blue-50/80 hover:text-blue-700 cursor-pointer'
+                      : 'opacity-40 cursor-not-allowed'
+                  }`}
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Xuất file Word (.docx)</span>
+                </button>
+
+                {/* 4. Sao chép mã phòng */}
+                <button
+                  onClick={handleCopyId}
+                  className="w-full px-3.5 py-2 flex items-center gap-2 text-left hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  {copiedId ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="text-emerald-600 font-semibold">Đã sao chép ID!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Sao chép mã phòng</span>
+                    </>
+                  )}
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                {/* 5. Xóa cuộc họp */}
+                <button
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    if (onDelete) onDelete(meeting);
+                  }}
+                  className="w-full px-3.5 py-2 flex items-center gap-2 text-left text-rose-600 hover:bg-rose-50/80 transition-colors cursor-pointer font-semibold"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-500" />
+                  <span>Xóa cuộc họp</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Meeting Title */}
