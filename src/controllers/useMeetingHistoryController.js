@@ -4,6 +4,73 @@ import {
   deleteMeetingFromFirestore,
 } from '../services/meetingsService';
 
+/**
+ * Trích xuất tháng và năm từ cuộc họp (ưu tiên createdAt ISO, fallback sang date string)
+ */
+const extractMeetingMonthYear = (meeting) => {
+  if (meeting?.createdAt) {
+    const d = new Date(meeting.createdAt);
+    if (!isNaN(d.getTime())) {
+      const month = d.getMonth() + 1;
+      const year = d.getFullYear();
+      return {
+        key: `${year}-${String(month).padStart(2, '0')}`,
+        label: `Tháng ${month}, ${year}`,
+        monthNum: month,
+        yearNum: year,
+      };
+    }
+  }
+
+  if (meeting?.date) {
+    // Hỗ trợ định dạng tiếng Việt: "21 thg 11, 2026", "21 Thg 11, 2026", "21/11/2026"
+    const matchVi = meeting.date.match(/(?:thg\s*|tháng\s*|th)(\d{1,2})[^\d]*(\d{4})/i);
+    if (matchVi) {
+      const month = parseInt(matchVi[1], 10);
+      const year = parseInt(matchVi[2], 10);
+      if (month >= 1 && month <= 12 && year >= 2020) {
+        return {
+          key: `${year}-${String(month).padStart(2, '0')}`,
+          label: `Tháng ${month}, ${year}`,
+          monthNum: month,
+          yearNum: year,
+        };
+      }
+    }
+
+    const matchSlash = meeting.date.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+    if (matchSlash) {
+      const month = parseInt(matchSlash[2], 10);
+      const year = parseInt(matchSlash[3], 10);
+      if (month >= 1 && month <= 12 && year >= 2020) {
+        return {
+          key: `${year}-${String(month).padStart(2, '0')}`,
+          label: `Tháng ${month}, ${year}`,
+          monthNum: month,
+          yearNum: year,
+        };
+      }
+    }
+  }
+
+  return null;
+};
+
+/**
+ * Đổi thời lượng 'mm:ss' hoặc 'hh:mm:ss' thành số giây để so sánh sắp xếp
+ */
+const parseDurationToSeconds = (dur) => {
+  if (!dur || typeof dur !== 'string') return 0;
+  const parts = dur.split(':').map((p) => parseInt(p, 10) || 0);
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  return 0;
+};
+
 export default function useMeetingHistoryController(currentUser) {
   const [meetings, setMeetings] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -12,8 +79,11 @@ export default function useMeetingHistoryController(currentUser) {
   // Bộ lọc trạng thái: 'all' | 'ready' | 'processing'
   const [statusFilter, setStatusFilter] = useState('all');
 
-  // Bộ lọc theo tháng: 'all' | '11' | '10'
+  // Bộ lọc theo tháng: 'all' | 'YYYY-MM'
   const [monthFilter, setMonthFilter] = useState('all');
+
+  // Tiêu chí sắp xếp: 'newest' | 'oldest' | 'duration' | 'title'
+  const [sortBy, setSortBy] = useState('newest');
 
   // Chế độ xem: 'grid' | 'table'
   const [viewMode, setViewMode] = useState('grid');
@@ -85,7 +155,28 @@ export default function useMeetingHistoryController(currentUser) {
     };
   }, [meetings]);
 
-  // Danh sách cuộc họp sau khi lọc
+  // Danh sách các tháng có dữ liệu thực tế được bóc tách từ meetings
+  const availableMonths = useMemo(() => {
+    const map = new Map();
+    meetings.forEach((m) => {
+      const my = extractMeetingMonthYear(m);
+      if (my) {
+        if (!map.has(my.key)) {
+          map.set(my.key, {
+            ...my,
+            count: 1,
+          });
+        } else {
+          map.get(my.key).count += 1;
+        }
+      }
+    });
+
+    // Sắp xếp các tháng giảm dần (gần nhất lên trước)
+    return Array.from(map.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }, [meetings]);
+
+  // Danh sách cuộc họp sau khi lọc và sắp xếp
   const filteredMeetings = useMemo(() => {
     let result = [...meetings];
     const query = searchQuery.trim().toLowerCase();
@@ -105,16 +196,43 @@ export default function useMeetingHistoryController(currentUser) {
       result = result.filter((meeting) => meeting.status === statusFilter);
     }
 
-    // 3. Lọc theo Tháng
+    // 3. Lọc theo Tháng (so khớp chính xác theo tháng-năm hoặc chuỗi hiển thị)
     if (monthFilter !== 'all') {
       result = result.filter((meeting) => {
-        if (!meeting.date) return false;
-        return meeting.date.includes(monthFilter) || meeting.date.includes(`Th${monthFilter}`);
+        const my = extractMeetingMonthYear(meeting);
+        if (my) {
+          return my.key === monthFilter || String(my.monthNum) === String(monthFilter);
+        }
+        if (meeting.date) {
+          return meeting.date.includes(monthFilter) || meeting.date.includes(`Th${monthFilter}`);
+        }
+        return false;
       });
     }
 
+    // 4. Sắp xếp theo tiêu chí sortBy
+    result.sort((a, b) => {
+      if (sortBy === 'oldest') {
+        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return timeA - timeB;
+      }
+      if (sortBy === 'duration') {
+        const durA = parseDurationToSeconds(a.duration);
+        const durB = parseDurationToSeconds(b.duration);
+        return durB - durA;
+      }
+      if (sortBy === 'title') {
+        return (a.title || '').localeCompare(b.title || '', 'vi');
+      }
+      // Mặc định 'newest'
+      const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return timeB - timeA;
+    });
+
     return result;
-  }, [meetings, searchQuery, statusFilter, monthFilter]);
+  }, [meetings, searchQuery, statusFilter, monthFilter, sortBy]);
 
   return {
     meetings,
@@ -124,6 +242,9 @@ export default function useMeetingHistoryController(currentUser) {
     setStatusFilter,
     monthFilter,
     setMonthFilter,
+    availableMonths,
+    sortBy,
+    setSortBy,
     viewMode,
     setViewMode,
     stats,

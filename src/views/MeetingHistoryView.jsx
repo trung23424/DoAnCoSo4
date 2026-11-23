@@ -13,6 +13,7 @@ import {
   Search,
   LayoutGrid,
   List,
+  ArrowUpDown,
   Sparkles,
   Users,
   Trash2,
@@ -34,6 +35,9 @@ export default function MeetingHistoryView({
     setStatusFilter,
     monthFilter,
     setMonthFilter,
+    availableMonths = [],
+    sortBy,
+    setSortBy,
     viewMode,
     setViewMode,
     stats,
@@ -175,7 +179,7 @@ export default function MeetingHistoryView({
 
           {/* Status & Month Filters */}
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Month filter */}
+            {/* Month filter động */}
             <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-medium text-slate-600">
               <button
                 onClick={() => setMonthFilter('all')}
@@ -187,26 +191,32 @@ export default function MeetingHistoryView({
               >
                 Tất cả tháng
               </button>
-              <button
-                onClick={() => setMonthFilter('11')}
-                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  monthFilter === '11'
-                    ? 'bg-white shadow-xs text-slate-900 font-semibold'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                Tháng 11
-              </button>
-              <button
-                onClick={() => setMonthFilter('10')}
-                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  monthFilter === '10'
-                    ? 'bg-white shadow-xs text-slate-900 font-semibold'
-                    : 'hover:text-slate-900'
-                }`}
-              >
-                Tháng 10
-              </button>
+              {availableMonths.map((item) => {
+                const isActive =
+                  monthFilter === item.key ||
+                  monthFilter === String(item.monthNum);
+                const showYear = availableMonths.some(
+                  (m) => m.yearNum !== item.yearNum
+                );
+                const displayLabel = showYear
+                  ? `Tháng ${item.monthNum}/${item.yearNum}`
+                  : `Tháng ${item.monthNum}`;
+
+                return (
+                  <button
+                    key={item.key}
+                    onClick={() => setMonthFilter(item.key)}
+                    title={item.label}
+                    className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-white shadow-xs text-slate-900 font-semibold'
+                        : 'hover:text-slate-900'
+                    }`}
+                  >
+                    {displayLabel} ({item.count})
+                  </button>
+                );
+              })}
             </div>
 
             {/* Status filter */}
@@ -241,6 +251,23 @@ export default function MeetingHistoryView({
               >
                 ⏳ Đang xử lý ({stats.processingCount})
               </button>
+            </div>
+
+            {/* Sort Selector */}
+            <div className="flex items-center gap-1.5 bg-slate-100 px-2.5 py-1 rounded-xl text-xs font-medium text-slate-600">
+              <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <span className="text-[11px] text-slate-500 hidden sm:inline">Sắp xếp:</span>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="bg-transparent text-slate-800 font-semibold text-xs focus:outline-none cursor-pointer pr-1"
+                aria-label="Sắp xếp cuộc họp"
+              >
+                <option value="newest">Mới nhất</option>
+                <option value="oldest">Cũ nhất</option>
+                <option value="duration">Thời lượng dài</option>
+                <option value="title">Tên A → Z</option>
+              </select>
             </div>
 
             {/* View Mode Switcher */}
