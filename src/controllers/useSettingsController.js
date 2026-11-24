@@ -38,7 +38,10 @@ export default function useSettingsController() {
   const [micLevel, setMicLevel] = useState(0);
   const [micError, setMicError] = useState(null);
   const [isTestingCam, setIsTestingCam] = useState(false);
+  const [camError, setCamError] = useState(null);
+  const [isPlayingSpeaker, setIsPlayingSpeaker] = useState(false);
   const testVideoRef = useRef(null);
+  const camStreamRef = useRef(null);
 
   // Web Audio API refs cho Micro thật
   const audioContextRef = useRef(null);
@@ -153,54 +156,135 @@ export default function useSettingsController() {
     };
   }, [isTestingMic]);
 
-  // Cố gắng mở webcam khi người dùng bấm Test Camera
+  // 2.1: Quản lý luồng Camera thật với camStreamRef và bắt lỗi quyền/thiết bị
   useEffect(() => {
-    let stream = null;
-    if (isTestingCam && navigator.mediaDevices?.getUserMedia) {
-      navigator.mediaDevices
-        .getUserMedia({ video: true, audio: false })
-        .then((s) => {
-          stream = s;
-          if (testVideoRef.current) {
-            testVideoRef.current.srcObject = s;
-          }
-        })
-        .catch(() => {
-          // Fallback nếu không có webcam
-        });
-    } else {
-      if (testVideoRef.current?.srcObject) {
-        testVideoRef.current.srcObject.getTracks().forEach((track) => track.stop());
+    if (!isTestingCam) {
+      if (camStreamRef.current) {
+        camStreamRef.current.getTracks().forEach((track) => track.stop());
+        camStreamRef.current = null;
+      }
+      if (testVideoRef.current) {
         testVideoRef.current.srcObject = null;
       }
+      return;
     }
 
+    setCamError(null);
+    let isCancelled = false;
+
+    const startCamera = async () => {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new Error('Trình duyệt không hỗ trợ truy cập Webcam');
+        }
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            facingMode: 'user',
+          },
+          audio: false,
+        });
+
+        if (isCancelled) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+
+        camStreamRef.current = stream;
+
+        if (testVideoRef.current) {
+          testVideoRef.current.srcObject = stream;
+          testVideoRef.current.play().catch(() => {});
+        }
+
+        console.log('[Settings] Đã khởi động luồng Webcam thật thành công');
+      } catch (err) {
+        console.warn('[Settings] Lỗi mở Webcam:', err);
+        setCamError(
+          err.name === 'NotAllowedError'
+            ? 'Quyền truy cập Camera bị từ chối. Vui lòng cấp quyền trong cài đặt trình duyệt.'
+            : err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError'
+            ? 'Không tìm thấy thiết bị Camera / Webcam nào trên máy tính của bạn.'
+            : err.name === 'NotReadableError' || err.name === 'TrackStartError'
+            ? 'Camera đang bị ứng dụng khác (Zoom, Teams, tab khác) chiếm dụng.'
+            : 'Không thể mở Camera: ' + (err.message || 'Lỗi không xác định')
+        );
+        setIsTestingCam(false);
+      }
+    };
+
+    startCamera();
+
     return () => {
-      if (stream) {
-        stream.getTracks().forEach((track) => track.stop());
+      isCancelled = true;
+      if (camStreamRef.current) {
+        camStreamRef.current.getTracks().forEach((track) => track.stop());
+        camStreamRef.current = null;
+      }
+      if (testVideoRef.current) {
+        testVideoRef.current.srcObject = null;
       }
     };
   }, [isTestingCam]);
 
   const toggleTestMic = () => setIsTestingMic((prev) => !prev);
-  const toggleTestCam = () => setIsTestingCam((prev) => !prev);
+  const toggleTestCam = () => {
+    setCamError(null);
+    setIsTestingCam((prev) => !prev);
+  };
 
-  // Phát âm thanh thử nghiệm loa
+  // 2.3: Phát âm thanh kiểm tra loa chuẩn phòng họp (Hợp âm Chime 2 nốt C5 -> G5)
   const handleTestSpeaker = () => {
+    if (isPlayingSpeaker) return;
+    setIsPlayingSpeaker(true);
+
     try {
-      const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const osc = audioCtx.createOscillator();
-      const gain = audioCtx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(587.33, audioCtx.currentTime); // D5 note
-      gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
-      osc.connect(gain);
-      gain.connect(audioCtx.destination);
-      osc.start();
-      osc.stop(audioCtx.currentTime + 0.4);
-    } catch {
-      alert('Đang phát âm thanh kiểm tra loa...');
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const audioCtx = new AudioCtx();
+
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+
+      const now = audioCtx.currentTime;
+
+      // Nốt 1: C5 (523.25 Hz)
+      const osc1 = audioCtx.createOscillator();
+      const gain1 = audioCtx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(523.25, now);
+      gain1.gain.setValueAtTime(0.001, now);
+      gain1.gain.exponentialRampToValueAtTime(0.12, now + 0.04);
+      gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+      osc1.connect(gain1);
+      gain1.connect(audioCtx.destination);
+      osc1.start(now);
+      osc1.stop(now + 0.3);
+
+      // Nốt 2: G5 (783.99 Hz) ngân vang nhịp nhàng sau 0.15s
+      const osc2 = audioCtx.createOscillator();
+      const gain2 = audioCtx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(783.99, now + 0.15);
+      gain2.gain.setValueAtTime(0.001, now + 0.15);
+      gain2.gain.exponentialRampToValueAtTime(0.15, now + 0.2);
+      gain2.gain.exponentialRampToValueAtTime(0.0001, now + 0.7);
+      osc2.connect(gain2);
+      gain2.connect(audioCtx.destination);
+      osc2.start(now + 0.15);
+      osc2.stop(now + 0.75);
+
+      setTimeout(() => {
+        setIsPlayingSpeaker(false);
+        if (audioCtx.state !== 'closed') {
+          audioCtx.close().catch(() => {});
+        }
+      }, 750);
+    } catch (e) {
+      console.warn('Lỗi kiểm tra loa:', e);
+      setIsPlayingSpeaker(false);
     }
   };
 
@@ -251,9 +335,11 @@ export default function useSettingsController() {
     micLevel,
     micError,
     isTestingCam,
+    camError,
     testVideoRef,
     toggleTestMic,
     toggleTestCam,
+    isPlayingSpeaker,
     handleTestSpeaker,
     handleResetPrompt,
     profile,
