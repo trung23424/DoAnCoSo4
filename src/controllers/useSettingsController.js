@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import defaultSettings from '../models/settingsMock.json';
+import { updateUserProfileInFirestore } from '../services/authService';
 
-export default function useSettingsController() {
+export default function useSettingsController(currentUser, onUpdateUser) {
   const [activeTab, setActiveTab] = useState('ai'); // 'ai' | 'webrtc' | 'devices' | 'profile'
 
   // AI Settings State
@@ -49,9 +50,92 @@ export default function useSettingsController() {
   const micStreamRef = useRef(null);
   const animationFrameRef = useRef(null);
 
-  // Profile Settings State
-  const [profile, setProfile] = useState(defaultSettings.profile);
+  // Profile Settings State - Khởi tạo từ LocalStorage -> currentUser -> defaultSettings
+  const getInitialProfile = () => {
+    let localCache = null;
+    try {
+      const userId = currentUser?.id || currentUser?.uid;
+      const raw =
+        (userId && localStorage.getItem(`ai_smartmeet_profile_${userId}`)) ||
+        localStorage.getItem('ai_smartmeet_user_profile');
+      if (raw) localCache = JSON.parse(raw);
+    } catch (e) {}
+
+    return {
+      fullName:
+        localCache?.fullName ||
+        localCache?.name ||
+        currentUser?.fullName ||
+        currentUser?.name ||
+        defaultSettings.profile.fullName,
+      email:
+        currentUser?.email ||
+        localCache?.email ||
+        defaultSettings.profile.email,
+      role:
+        localCache?.role ||
+        currentUser?.role ||
+        defaultSettings.profile.role,
+      studentId:
+        localCache?.studentId ||
+        currentUser?.studentId ||
+        defaultSettings.profile.studentId,
+      className:
+        localCache?.className ??
+        currentUser?.className ??
+        defaultSettings.profile.className,
+      faculty:
+        localCache?.faculty ||
+        currentUser?.faculty ||
+        defaultSettings.profile.faculty ||
+        'Khoa Khoa học Máy tính',
+      university:
+        localCache?.university ||
+        currentUser?.university ||
+        defaultSettings.profile.university,
+      workspacePlan:
+        currentUser?.plan ||
+        localCache?.workspacePlan ||
+        defaultSettings.profile.workspacePlan,
+    };
+  };
+
+  const [profile, setProfile] = useState(getInitialProfile);
   const [savedToast, setSavedToast] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  // Tự động đồng bộ profile khi currentUser thay đổi (ví dụ khi load xong auth từ Firebase)
+  useEffect(() => {
+    if (currentUser) {
+      setProfile((prev) => {
+        let localCache = null;
+        try {
+          const userId = currentUser.id || currentUser.uid;
+          const raw =
+            (userId && localStorage.getItem(`ai_smartmeet_profile_${userId}`)) ||
+            localStorage.getItem('ai_smartmeet_user_profile');
+          if (raw) localCache = JSON.parse(raw);
+        } catch (e) {}
+
+        return {
+          ...prev,
+          fullName:
+            localCache?.fullName ||
+            localCache?.name ||
+            currentUser.fullName ||
+            currentUser.name ||
+            prev.fullName,
+          email: currentUser.email || prev.email,
+          role: localCache?.role || currentUser.role || prev.role,
+          studentId: localCache?.studentId || currentUser.studentId || prev.studentId,
+          className: localCache?.className ?? currentUser.className ?? prev.className,
+          faculty: localCache?.faculty || currentUser.faculty || prev.faculty,
+          university: localCache?.university || currentUser.university || prev.university,
+          workspacePlan: currentUser.plan || localCache?.workspacePlan || prev.workspacePlan,
+        };
+      });
+    }
+  }, [currentUser]);
 
   // 1.2a: Thiết lập AudioContext và AnalyserNode kết nối Micro thật
   useEffect(() => {
@@ -293,13 +377,58 @@ export default function useSettingsController() {
     setSystemPrompt(defaultSettings.ai.systemPrompt);
   };
 
-  // Lưu cài đặt
-  const handleSaveSettings = (e) => {
+  // Lưu cài đặt (API Keys vào LocalStorage, Profile vào LocalStorage + Cloud Firestore)
+  const handleSaveSettings = async (e) => {
     e?.preventDefault();
-    if (typeof localStorage !== 'undefined') {
-      if (geminiApiKey) localStorage.setItem('ai_smartmeet_gemini_key', geminiApiKey.trim());
-      if (openaiApiKey) localStorage.setItem('ai_smartmeet_openai_key', openaiApiKey.trim());
+    if (isSaving) return;
+
+    setIsSaving(true);
+
+    // 1. Lưu API Keys vào localStorage
+    try {
+      if (typeof localStorage !== 'undefined') {
+        if (geminiApiKey) localStorage.setItem('ai_smartmeet_gemini_key', geminiApiKey.trim());
+        if (openaiApiKey) localStorage.setItem('ai_smartmeet_openai_key', openaiApiKey.trim());
+      }
+    } catch (lsErr) {
+      console.warn('Lỗi lưu LocalStorage API keys:', lsErr);
     }
+
+    const userId = currentUser?.id || currentUser?.uid;
+    const cleanProfile = {
+      ...profile,
+      name: (profile.fullName || profile.name || '').trim(),
+      fullName: (profile.fullName || profile.name || '').trim(),
+      studentId: (profile.studentId || '').trim(),
+      className: (profile.className || '').trim(),
+      faculty: (profile.faculty || '').trim(),
+    };
+
+    // 2. Lưu NGAY LẬP TỨC vào LocalStorage để đảm bảo F5 hoặc mất mạng không bao giờ bị mất
+    try {
+      localStorage.setItem('ai_smartmeet_user_profile', JSON.stringify(cleanProfile));
+      if (userId) {
+        localStorage.setItem(`ai_smartmeet_profile_${userId}`, JSON.stringify(cleanProfile));
+      }
+    } catch (lsErr) {
+      console.warn('Lỗi lưu LocalStorage profile:', lsErr);
+    }
+
+    // 3. Cập nhật App State (Sidebar, Header, Dashboard) ngay lập tức
+    if (onUpdateUser) {
+      onUpdateUser(cleanProfile);
+    }
+
+    // 4. Lưu thông tin hồ sơ lên Cloud Firestore & Firebase Auth nếu có userId
+    if (userId) {
+      try {
+        await updateUserProfileInFirestore(userId, cleanProfile);
+      } catch (firestoreErr) {
+        console.warn('Không thể lưu hồ sơ lên Firestore (sẽ duy trì trong LocalStorage cục bộ):', firestoreErr);
+      }
+    }
+
+    setIsSaving(false);
     setSavedToast(true);
     setTimeout(() => setSavedToast(false), 2500);
   };
@@ -345,6 +474,7 @@ export default function useSettingsController() {
     profile,
     setProfile,
     savedToast,
+    isSaving,
     handleSaveSettings,
   };
 }

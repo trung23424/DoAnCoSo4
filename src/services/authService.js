@@ -185,22 +185,62 @@ export const subscribeAuth = (callback) => {
       return;
     }
 
-    // Đọc hồ sơ chi tiết từ Cloud Firestore (với timeout an toàn)
+    // 1. Kiểm tra cache localStorage trước để người dùng thấy thông tin tức thì (0ms)
+    let localProfile = null;
+    try {
+      const rawCache =
+        localStorage.getItem(`ai_smartmeet_profile_${firebaseUser.uid}`) ||
+        localStorage.getItem('ai_smartmeet_user_profile');
+      if (rawCache) {
+        localProfile = JSON.parse(rawCache);
+      }
+    } catch (e) {}
+
+    // 2. Đọc hồ sơ chi tiết từ Cloud Firestore (với timeout an toàn)
     try {
       const getDocPromise = getDoc(doc(db, 'users', firebaseUser.uid));
       const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 1500));
       const userSnap = await Promise.race([getDocPromise, timeoutPromise]);
 
       if (userSnap && userSnap.exists()) {
-        const profile = userSnap.data();
-        callback({
-          ...profile,
-          fullName: profile.name || profile.fullName,
-        });
+        const firestoreData = userSnap.data();
+        const mergedUser = {
+          ...localProfile,
+          ...firestoreData,
+          id: firebaseUser.uid,
+          email: firebaseUser.email,
+          fullName:
+            firestoreData.fullName ||
+            firestoreData.name ||
+            localProfile?.fullName ||
+            firebaseUser.displayName,
+          name:
+            firestoreData.name ||
+            firestoreData.fullName ||
+            localProfile?.name ||
+            firebaseUser.displayName,
+        };
+        try {
+          localStorage.setItem(`ai_smartmeet_profile_${firebaseUser.uid}`, JSON.stringify(mergedUser));
+          localStorage.setItem('ai_smartmeet_user_profile', JSON.stringify(mergedUser));
+        } catch (e) {}
+        callback(mergedUser);
         return;
       }
     } catch (e) {
       console.warn('Lỗi đọc Firestore profile trong subscribeAuth:', e);
+    }
+
+    // 3. Nếu Firestore chậm hoặc chưa tạo doc, ưu tiên dùng cache localStorage nếu có
+    if (localProfile) {
+      callback({
+        ...localProfile,
+        id: firebaseUser.uid,
+        email: firebaseUser.email,
+        fullName: localProfile.fullName || localProfile.name || firebaseUser.displayName,
+        name: localProfile.name || localProfile.fullName || firebaseUser.displayName,
+      });
+      return;
     }
 
     const name = firebaseUser.displayName || firebaseUser.email.split('@')[0];
@@ -216,3 +256,48 @@ export const subscribeAuth = (callback) => {
     });
   });
 };
+
+/**
+ * Cập nhật thông tin hồ sơ người dùng trong Cloud Firestore & Firebase Auth
+ */
+export const updateUserProfileInFirestore = async (userId, updatedFields) => {
+  if (!userId) {
+    throw new Error('User ID không hợp lệ');
+  }
+
+  // 1. Cập nhật Firebase Auth displayName nếu có name / fullName
+  const displayName = updatedFields.name || updatedFields.fullName;
+  if (displayName && auth.currentUser) {
+    try {
+      await updateProfile(auth.currentUser, {
+        displayName: displayName.trim(),
+      });
+    } catch (authErr) {
+      console.warn('Lỗi cập nhật displayName Firebase Auth:', authErr);
+    }
+  }
+
+  // 2. Chuẩn hóa dữ liệu lưu Firestore
+  const dataToSave = {
+    ...updatedFields,
+    updatedAt: new Date().toISOString(),
+  };
+
+  // Nếu có fullName nhưng chưa có name (hoặc ngược lại), đồng bộ cả 2 để tương thích toàn hệ thống
+  if (dataToSave.fullName && !dataToSave.name) {
+    dataToSave.name = dataToSave.fullName;
+  } else if (dataToSave.name && !dataToSave.fullName) {
+    dataToSave.fullName = dataToSave.name;
+  }
+
+  // 3. Cập nhật Cloud Firestore doc 'users/{userId}' với { merge: true }
+  try {
+    const userRef = doc(db, 'users', userId);
+    await setDoc(userRef, dataToSave, { merge: true });
+    return true;
+  } catch (firestoreErr) {
+    console.error('Lỗi lưu hồ sơ Firestore:', firestoreErr);
+    throw firestoreErr;
+  }
+};
+

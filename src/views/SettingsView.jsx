@@ -26,7 +26,7 @@ import {
   Sliders,
 } from 'lucide-react';
 
-export default function SettingsView({ onNavigate, currentUser, onLogout }) {
+export default function SettingsView({ onNavigate, currentUser, onLogout, onUpdateUser }) {
   const {
     activeTab,
     setActiveTab,
@@ -68,8 +68,9 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
     profile,
     setProfile,
     savedToast,
+    isSaving,
     handleSaveSettings,
-  } = useSettingsController();
+  } = useSettingsController(currentUser, onUpdateUser);
 
   return (
     <div className="flex h-screen bg-slate-50 overflow-hidden font-sans text-slate-800">
@@ -101,9 +102,19 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
           {/* Save Button */}
           <button
             onClick={handleSaveSettings}
-            className="bg-blue-800 hover:bg-blue-900 text-white px-5 py-2.5 rounded-full font-semibold text-xs flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition-all self-start sm:self-auto cursor-pointer"
+            disabled={isSaving}
+            className={`text-white px-5 py-2.5 rounded-full font-semibold text-xs flex items-center justify-center gap-2 shadow-md hover:shadow-lg transition-all self-start sm:self-auto cursor-pointer ${
+              isSaving
+                ? 'bg-blue-600 opacity-80 cursor-wait'
+                : 'bg-blue-800 hover:bg-blue-900'
+            }`}
           >
-            {savedToast ? (
+            {isSaving ? (
+              <>
+                <RotateCcw className="w-4 h-4 animate-spin text-white" />
+                <span>Đang lưu...</span>
+              </>
+            ) : savedToast ? (
               <>
                 <Check className="w-4 h-4 text-emerald-300" />
                 <span>Đã lưu thành công!</span>
@@ -667,7 +678,38 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
         {/* Tab 4: Account & Workspace Profile */}
         {activeTab === 'profile' && (
           <div className="space-y-6">
-            {/* Student & Workspace Profile */}
+            {/* User Overview Card */}
+            <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-700 to-indigo-600 text-white font-extrabold text-lg flex items-center justify-center shadow-md">
+                  {(profile.fullName || profile.name || 'VKU')
+                    .trim()
+                    .split(' ')
+                    .map((n) => n[0])
+                    .join('')
+                    .slice(0, 2)
+                    .toUpperCase() || 'VK'}
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-base font-bold text-slate-900">
+                      {profile.fullName || profile.name || 'Người dùng VKU'}
+                    </h2>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                      {profile.role || 'Member'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 font-medium mt-0.5">{profile.email}</p>
+                </div>
+              </div>
+
+              <div className="px-3.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span className="font-semibold">{profile.workspacePlan || 'Pro Workspace'}</span>
+              </div>
+            </div>
+
+            {/* Student & Workspace Profile Details */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-sm space-y-4">
               <h3 className="font-bold text-slate-900 text-base">Thông tin Sinh viên & Không gian làm việc</h3>
 
@@ -678,17 +720,21 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
                     type="text"
                     value={profile.fullName}
                     onChange={(e) => setProfile({ ...profile, fullName: e.target.value })}
-                    className="w-full px-4 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    placeholder="Nhập họ và tên..."
+                    className="w-full px-4 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700">Email trường VKU</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700">Email trường VKU</label>
+                    <span className="text-[10px] text-slate-400 font-medium">Cố định</span>
+                  </div>
                   <input
                     type="email"
+                    disabled
                     value={profile.email}
-                    onChange={(e) => setProfile({ ...profile, email: e.target.value })}
-                    className="w-full px-4 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    className="w-full px-4 py-2.5 text-xs bg-slate-100 text-slate-500 border border-slate-200 rounded-xl cursor-not-allowed"
                   />
                 </div>
 
@@ -696,27 +742,43 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
                   <label className="text-xs font-bold text-slate-700">Mã số sinh viên (MSSV)</label>
                   <input
                     type="text"
-                    disabled
-                    value={profile.studentId}
-                    className="w-full px-4 py-2.5 text-xs bg-slate-100 text-slate-500 border border-slate-200 rounded-xl"
+                    value={profile.studentId || ''}
+                    onChange={(e) => setProfile({ ...profile, studentId: e.target.value })}
+                    placeholder="VD: 22IT001"
+                    className="w-full px-4 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700">Lớp & Chuyên ngành</label>
+                  <label className="text-xs font-bold text-slate-700">Lớp sinh hoạt / Chuyên ngành</label>
                   <input
                     type="text"
-                    disabled
-                    value={profile.className}
-                    className="w-full px-4 py-2.5 text-xs bg-slate-100 text-slate-500 border border-slate-200 rounded-xl"
+                    value={profile.className || ''}
+                    onChange={(e) => setProfile({ ...profile, className: e.target.value })}
+                    placeholder="VD: 22IT1 - Kỹ thuật Phần mềm"
+                    className="w-full px-4 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
+                  />
+                </div>
+
+                <div className="space-y-1 md:col-span-2">
+                  <label className="text-xs font-bold text-slate-700">Khoa / Đơn vị đào tạo</label>
+                  <input
+                    type="text"
+                    value={profile.faculty || 'Khoa Khoa học Máy tính'}
+                    onChange={(e) => setProfile({ ...profile, faculty: e.target.value })}
+                    placeholder="VD: Khoa Khoa học Máy tính"
+                    className="w-full px-4 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all"
                   />
                 </div>
               </div>
 
               <div className="p-4 rounded-2xl bg-blue-50/60 border border-blue-100 text-xs text-blue-900 flex items-center justify-between mt-3">
-                <div>
-                  <span className="font-bold">Gói tài khoản: </span>
-                  <span>{profile.workspacePlan} (Dành cho Nghiên cứu & Giảng dạy VKU)</span>
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-blue-700" />
+                  <div>
+                    <span className="font-bold">Gói tài khoản: </span>
+                    <span>{profile.workspacePlan || 'Pro Workspace'} (Dành cho Nghiên cứu & Giảng dạy VKU)</span>
+                  </div>
                 </div>
                 <span className="px-2.5 py-0.5 rounded-full bg-blue-800 text-white font-bold text-[10px]">
                   ACTIVE
@@ -728,7 +790,7 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
             <div className="bg-white rounded-3xl border border-rose-100 p-6 shadow-sm flex items-center justify-between">
               <div>
                 <h4 className="font-bold text-rose-900 text-sm">Đăng xuất khỏi phiên làm việc</h4>
-                <p className="text-xs text-slate-500 mt-0.5">Xóa session và đưa người dùng về màn hình ban đầu</p>
+                <p className="text-xs text-slate-500 mt-0.5">Xóa session và đưa người dùng về màn hình đăng nhập</p>
               </div>
               <button
                 onClick={() => (onLogout ? onLogout() : alert('Đã đăng xuất!'))}

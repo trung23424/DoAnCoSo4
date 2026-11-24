@@ -12,19 +12,42 @@ import { createMeetingInFirestore } from './services/meetingsService';
 
 function App() {
   // 'home' | 'history' | 'settings' | 'admin' | 'meeting-room' | 'meeting-details' | 'auth'
-  const [currentView, setCurrentView] = useState('home');
+  // Lưu giữ view hiện tại qua F5 để không bị nhảy về home
+  const [currentView, setCurrentView] = useState(() => {
+    try {
+      return localStorage.getItem('ai_smartmeet_current_view') || 'home';
+    } catch (e) {
+      return 'home';
+    }
+  });
   const [selectedMeetingId, setSelectedMeetingId] = useState('asm-8f2k1q');
 
-  // Thông tin người dùng đăng nhập hiện tại
-  const [currentUser, setCurrentUser] = useState(null);
+  // Thông tin người dùng đăng nhập hiện tại (ưu tiên nạp từ localStorage để hiển thị tức thì khi F5)
+  const [currentUser, setCurrentUser] = useState(() => {
+    try {
+      const raw = localStorage.getItem('ai_smartmeet_user_profile');
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) {
+      return null;
+    }
+  });
 
   // Lắng nghe phiên đăng nhập thực tế từ Firebase Authentication (F5 không mất nick)
   useEffect(() => {
     const unsubscribe = subscribeAuth((user) => {
       if (user) {
         setCurrentUser(user);
-        // Nếu đang ở màn hình auth thì chuyển vào home
-        setCurrentView((prev) => (prev === 'auth' ? 'home' : prev));
+        // Nếu đang ở màn hình auth thì chuyển vào view đã lưu hoặc home
+        setCurrentView((prev) => {
+          if (prev === 'auth') {
+            try {
+              return localStorage.getItem('ai_smartmeet_current_view') || 'home';
+            } catch (e) {
+              return 'home';
+            }
+          }
+          return prev;
+        });
       } else {
         setCurrentUser(null);
         setCurrentView('auth');
@@ -38,7 +61,7 @@ function App() {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [activeRoomConfig, setActiveRoomConfig] = useState(null);
 
-  // Chuyển hướng Tab trên Sidebar
+  // Chuyển hướng Tab trên Sidebar & lưu lại vào localStorage
   const handleNavigate = (tab) => {
     if (
       tab === 'home' ||
@@ -48,7 +71,30 @@ function App() {
       tab === 'auth'
     ) {
       setCurrentView(tab);
+      try {
+        localStorage.setItem('ai_smartmeet_current_view', tab);
+      } catch (e) {}
     }
+  };
+
+  // Cập nhật thông tin người dùng ngay lập tức từ Settings (đồng bộ toàn bộ App)
+  const handleUpdateCurrentUser = (updatedProfile) => {
+    if (!updatedProfile) return;
+    setCurrentUser((prev) => {
+      const merged = {
+        ...(prev || {}),
+        ...updatedProfile,
+        name: updatedProfile.fullName || updatedProfile.name || prev?.name,
+        fullName: updatedProfile.fullName || updatedProfile.name || prev?.fullName,
+      };
+      try {
+        localStorage.setItem('ai_smartmeet_user_profile', JSON.stringify(merged));
+        if (merged.id) {
+          localStorage.setItem(`ai_smartmeet_profile_${merged.id}`, JSON.stringify(merged));
+        }
+      } catch (e) {}
+      return merged;
+    });
   };
 
   // Đăng xuất -> Gọi Firebase signOut và chuyển về AuthView
@@ -58,6 +104,10 @@ function App() {
     } catch (e) {
       console.warn('Lỗi khi đăng xuất:', e);
     }
+    try {
+      localStorage.removeItem('ai_smartmeet_current_view');
+      localStorage.removeItem('ai_smartmeet_user_profile');
+    } catch (e) {}
     setCurrentUser(null);
     setCurrentView('auth');
   };
@@ -164,6 +214,7 @@ function App() {
           onNavigate={handleNavigate}
           currentUser={currentUser}
           onLogout={handleLogout}
+          onUpdateUser={handleUpdateCurrentUser}
         />
       )}
 
