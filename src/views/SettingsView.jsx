@@ -6,6 +6,8 @@ import {
   Bot,
   Radio,
   Mic,
+  MicOff,
+  AlertCircle,
   Video,
   User,
   Check,
@@ -53,6 +55,7 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
     setEncryptionEnabled,
     isTestingMic,
     micLevel,
+    micError,
     isTestingCam,
     testVideoRef,
     toggleTestMic,
@@ -475,40 +478,87 @@ export default function SettingsView({ onNavigate, currentUser, onLogout }) {
           <div className="space-y-6">
             {/* Microphone Test */}
             <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-sm space-y-4">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-slate-900 font-bold text-base">
-                  <Mic className="w-4 h-4 text-blue-700" />
-                  <h3>1. Kiểm tra Microphone & Thu âm</h3>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2 text-slate-900 font-bold text-base">
+                    <Mic className="w-4 h-4 text-blue-700" />
+                    <h3>1. Kiểm tra Microphone & Thu âm</h3>
+                    {isTestingMic && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 animate-pulse">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                        Đang thu âm thật
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500">
+                    Phân tích cường độ sóng âm thời gian thực bằng Web Audio API
+                  </p>
                 </div>
                 <button
                   onClick={toggleTestMic}
-                  className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`px-4 py-2 rounded-full text-xs font-semibold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer ${
                     isTestingMic
-                      ? 'bg-rose-600 text-white shadow-xs'
-                      : 'bg-blue-800 text-white shadow-xs hover:bg-blue-900'
+                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                      : 'bg-blue-800 hover:bg-blue-900 text-white'
                   }`}
                 >
-                  {isTestingMic ? 'Dừng kiểm tra' : 'Nói thử để kiểm tra'}
+                  {isTestingMic ? (
+                    <>
+                      <MicOff className="w-3.5 h-3.5" />
+                      <span>Dừng kiểm tra</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>Nói thử để kiểm tra</span>
+                    </>
+                  )}
                 </button>
               </div>
 
-              {/* Volume VU Meter */}
-              <div className="space-y-2">
-                <div className="flex justify-between text-xs text-slate-500 font-medium">
-                  <span>Mức âm lượng thu nhận (Input Volume):</span>
-                  <span className="font-mono">{micLevel}%</span>
+              {/* Lỗi cấp quyền nếu có */}
+              {micError && (
+                <div className="p-3.5 bg-rose-50 border border-rose-200/80 rounded-2xl text-xs text-rose-800 flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold">Lỗi truy cập Micro: </span>
+                    <span className="text-rose-700">{micError}</span>
+                  </div>
                 </div>
-                <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden p-0.5 border border-slate-200">
+              )}
+
+              {/* Volume VU Meter */}
+              <div className="space-y-2 bg-slate-50 p-4 rounded-2xl border border-slate-200/60">
+                <div className="flex justify-between items-center text-xs">
+                  <span className="text-slate-600 font-medium">
+                    {isTestingMic
+                      ? micLevel > 5
+                        ? '🎙️ Đang nhận tín hiệu giọng nói...'
+                        : 'Đang lắng nghe (Hãy thử nói "Alo 1 2 3")...'
+                      : 'Trạng thái: Chưa kích hoạt (Nhấn nút để bắt đầu)'}
+                  </span>
+                  <span className="font-mono font-bold text-slate-800 bg-white px-2 py-0.5 rounded-md border border-slate-200 text-xs">
+                    {micLevel}%
+                  </span>
+                </div>
+
+                <div className="w-full h-3.5 bg-slate-200/70 rounded-full overflow-hidden p-0.5 border border-slate-300/60 shadow-inner">
                   <div
                     style={{ width: `${micLevel}%` }}
-                    className={`h-full rounded-full transition-all duration-150 ${
+                    className={`h-full rounded-full transition-all duration-75 ease-out ${
                       micLevel > 75
-                        ? 'bg-rose-500'
-                        : micLevel > 40
-                        ? 'bg-emerald-500'
-                        : 'bg-blue-500'
+                        ? 'bg-gradient-to-r from-emerald-500 via-amber-500 to-rose-500'
+                        : micLevel > 35
+                        ? 'bg-gradient-to-r from-blue-500 to-emerald-500'
+                        : 'bg-blue-600'
                     }`}
                   />
+                </div>
+
+                <div className="flex justify-between text-[10px] text-slate-400 font-medium pt-0.5">
+                  <span>0% (Im lặng)</span>
+                  <span className="text-emerald-600 font-semibold">40% - 75% (Mức chuẩn phòng họp)</span>
+                  <span>100% (Cao)</span>
                 </div>
               </div>
             </div>
