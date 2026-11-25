@@ -1,9 +1,18 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import adminData from '../models/adminMock.json';
+import {
+  fetchAdminUsersFromFirestore,
+  updateUserRoleInFirestore,
+  toggleUserStatusInFirestore,
+  deleteUserFromFirestore,
+  createUserInFirestore,
+  updateUserInFirestore,
+} from '../services/adminService';
 
 export default function useAdminController() {
   const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'users' | 'meetings' | 'ai-quota'
-  const [users, setUsers] = useState(adminData.users);
+  const [users, setUsers] = useState([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState(true);
   const [activeMeetings, setActiveMeetings] = useState(adminData.activeMeetings);
   const [metrics, setMetrics] = useState(adminData.metrics);
   const [aiEngineStats] = useState(adminData.aiEngineStats);
@@ -36,6 +45,33 @@ export default function useAdminController() {
     setTimeout(() => setToastMessage(null), 2500);
   };
 
+  // Tải danh sách người dùng thực tế từ Cloud Firestore
+  useEffect(() => {
+    let isMounted = true;
+    const loadUsers = async () => {
+      setIsLoadingUsers(true);
+      try {
+        const data = await fetchAdminUsersFromFirestore();
+        if (isMounted) {
+          setUsers(data);
+          setMetrics((prev) => ({
+            ...prev,
+            totalUsers: data.length,
+          }));
+        }
+      } catch (err) {
+        console.warn('Lỗi load users từ Firestore:', err);
+      } finally {
+        if (isMounted) setIsLoadingUsers(false);
+      }
+    };
+
+    loadUsers();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   // Mở modal tạo người dùng mới
   const handleOpenCreateModal = () => {
     setSelectedUser(null);
@@ -61,71 +97,93 @@ export default function useAdminController() {
   };
 
   // Thêm người dùng mới (Create)
-  const handleCreateUser = (newUser) => {
-    const created = {
-      id: `u-${Date.now()}`,
-      name: newUser.name || 'Sinh viên VKU',
-      email: newUser.email || 'sinhvien@vku.udn.vn',
-      studentId: newUser.studentId || '24AI000',
-      role: newUser.role || 'Member',
-      faculty: newUser.faculty || 'Khoa Khoa học Máy tính',
-      status: newUser.status || 'Active',
-      meetingsCreated: 0,
-      lastActive: 'Vừa xong',
-      avatar: (newUser.name || 'SV').split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase(),
-    };
-
-    setUsers((prev) => [created, ...prev]);
-    setMetrics((prev) => ({
-      ...prev,
-      totalUsers: prev.totalUsers + 1,
-    }));
-    setIsCreateModalOpen(false);
-    showToast(`Đã cấp tài khoản thành công cho ${created.name}!`);
+  const handleCreateUser = async (newUser) => {
+    try {
+      const created = await createUserInFirestore(newUser);
+      setUsers((prev) => [created, ...prev.filter((u) => u.id !== created.id)]);
+      setMetrics((prev) => ({
+        ...prev,
+        totalUsers: prev.totalUsers + 1,
+      }));
+      setIsCreateModalOpen(false);
+      showToast(`Đã cấp tài khoản thành công cho ${created.name}! Mật khẩu: ${newUser.password || 'password123'}`);
+    } catch (e) {
+      console.warn('Lỗi tạo user:', e);
+      alert(e.message || 'Có lỗi xảy ra khi tạo tài khoản');
+    }
   };
 
   // Cập nhật người dùng (Update)
-  const handleUpdateUser = (updatedData) => {
+  const handleUpdateUser = async (updatedData) => {
     if (!selectedUser) return;
-    setUsers((prev) =>
-      prev.map((u) => (u.id === selectedUser.id ? { ...u, ...updatedData } : u))
-    );
-    setIsEditModalOpen(false);
-    showToast(`Đã cập nhật thông tin của ${updatedData.name || selectedUser.name}!`);
+    try {
+      await updateUserInFirestore(selectedUser.id, updatedData);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === selectedUser.id ? { ...u, ...updatedData } : u))
+      );
+      setIsEditModalOpen(false);
+      showToast(`Đã cập nhật thông tin của ${updatedData.name || selectedUser.name}!`);
+    } catch (e) {
+      console.warn('Lỗi cập nhật user:', e);
+      showToast('Có lỗi xảy ra khi cập nhật tài khoản');
+    }
   };
 
   // Xác nhận xóa người dùng (Delete)
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!selectedUser) return;
     const name = selectedUser.name;
-    setUsers((prev) => prev.filter((u) => u.id !== selectedUser.id));
-    setMetrics((prev) => ({
-      ...prev,
-      totalUsers: Math.max(0, prev.totalUsers - 1),
-    }));
-    setIsDeleteModalOpen(false);
-    showToast(`Đã xóa vĩnh viễn tài khoản ${name}!`);
+    const userId = selectedUser.id;
+    try {
+      await deleteUserFromFirestore(userId);
+      setUsers((prev) => prev.filter((u) => u.id !== userId));
+      setMetrics((prev) => ({
+        ...prev,
+        totalUsers: Math.max(0, prev.totalUsers - 1),
+      }));
+      setIsDeleteModalOpen(false);
+      showToast(`Đã xóa vĩnh viễn tài khoản ${name}!`);
+    } catch (e) {
+      console.warn('Lỗi xóa user:', e);
+      showToast('Có lỗi xảy ra khi xóa tài khoản');
+    }
   };
 
   // Thay đổi vai trò người dùng (Admin / Host / Member)
-  const handleRoleChange = (userId, newRole) => {
+  const handleRoleChange = async (userId, newRole) => {
+    const target = users.find((u) => u.id === userId);
     setUsers((prev) =>
       prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u))
     );
-    const target = users.find((u) => u.id === userId);
     showToast(`Đã chuyển vai trò của ${target?.name} thành ${newRole}!`);
+
+    try {
+      await updateUserRoleInFirestore(userId, newRole);
+    } catch (e) {
+      console.warn('Lỗi cập nhật vai trò Firestore:', e);
+    }
   };
 
-  // Bật/tắt trạng thái hoạt động của tài khoản
-  const handleToggleStatus = (userId) => {
+  // Bật/tắt trạng thái hoạt động của tài khoản (Active <-> Inactive)
+  const handleToggleStatus = async (userId) => {
+    const target = users.find((u) => u.id === userId);
+    if (!target) return;
+    const newStatus = target.status === 'Active' ? 'Inactive' : 'Active';
+
     setUsers((prev) =>
-      prev.map((u) =>
-        u.id === userId
-          ? { ...u, status: u.status === 'Active' ? 'Inactive' : 'Active' }
-          : u
-      )
+      prev.map((u) => (u.id === userId ? { ...u, status: newStatus } : u))
     );
-    showToast('Đã cập nhật trạng thái kích hoạt tài khoản!');
+    showToast(
+      newStatus === 'Inactive'
+        ? `Đã khóa tài khoản của ${target.name}!`
+        : `Đã kích hoạt lại tài khoản cho ${target.name}!`
+    );
+
+    try {
+      await toggleUserStatusInFirestore(userId, target.status);
+    } catch (e) {
+      console.warn('Lỗi cập nhật trạng thái kích hoạt Firestore:', e);
+    }
   };
 
   // Xuất danh sách Excel / CSV
@@ -190,6 +248,7 @@ export default function useAdminController() {
     roleFilter,
     setRoleFilter,
     filteredUsers,
+    isLoadingUsers,
     toastMessage,
     // Modals
     isCreateModalOpen,

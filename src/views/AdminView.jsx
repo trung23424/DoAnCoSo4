@@ -20,6 +20,7 @@ export default function AdminView({ onBackToUserApp }) {
     roleFilter,
     setRoleFilter,
     filteredUsers,
+    isLoadingUsers,
     toastMessage,
     // Modals & User state
     isCreateModalOpen,
@@ -115,6 +116,7 @@ export default function AdminView({ onBackToUserApp }) {
             roleFilter={roleFilter}
             setRoleFilter={setRoleFilter}
             filteredUsers={filteredUsers}
+            isLoadingUsers={isLoadingUsers}
             onRoleChange={handleRoleChange}
             onToggleStatus={handleToggleStatus}
             // Modals props

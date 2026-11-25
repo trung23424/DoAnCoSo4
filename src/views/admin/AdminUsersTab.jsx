@@ -21,6 +21,7 @@ export default function AdminUsersTab({
   roleFilter,
   setRoleFilter,
   filteredUsers,
+  isLoadingUsers,
   onRoleChange,
   onToggleStatus,
   // Modals & Handlers
@@ -121,7 +122,16 @@ export default function AdminUsersTab({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
-              {filteredUsers.length === 0 ? (
+              {isLoadingUsers ? (
+                <tr>
+                  <td colSpan="6" className="py-12 text-center text-slate-400">
+                    <div className="flex flex-col items-center justify-center gap-3">
+                      <div className="w-8 h-8 border-2 border-purple-500 border-t-transparent rounded-full animate-spin" />
+                      <span className="text-xs font-medium">Đang đồng bộ danh sách người dùng từ Cloud Firestore...</span>
+                    </div>
+                  </td>
+                </tr>
+              ) : filteredUsers.length === 0 ? (
                 <tr>
                   <td colSpan="6" className="py-8 text-center text-slate-500">
                     Không tìm thấy thành viên nào phù hợp với từ khóa tìm kiếm.
@@ -137,8 +147,16 @@ export default function AdminUsersTab({
                       {/* Name & Avatar */}
                       <td className="py-4 px-6">
                         <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-xl bg-purple-900/60 border border-purple-500/30 text-purple-300 font-bold text-xs flex items-center justify-center">
-                            {user.avatar}
+                          <div
+                            className={`w-9 h-9 rounded-xl border font-bold text-xs flex items-center justify-center shadow-xs ${
+                              isAdmin
+                                ? 'bg-gradient-to-tr from-purple-800 to-indigo-700 text-purple-200 border-purple-500/40'
+                                : isHost
+                                ? 'bg-gradient-to-tr from-blue-800 to-cyan-700 text-blue-200 border-blue-500/40'
+                                : 'bg-slate-800 text-slate-300 border-slate-700'
+                            }`}
+                          >
+                            {user.avatar || (user.name || 'SV').slice(0, 2).toUpperCase()}
                           </div>
                           <div>
                             <div className="font-bold text-white text-sm">{user.name}</div>
@@ -173,14 +191,24 @@ export default function AdminUsersTab({
                       <td className="py-4 px-4">
                         <button
                           onClick={() => onToggleStatus && onToggleStatus(user.id)}
-                          title="Bấm để Đổi trạng thái kích hoạt"
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-colors ${
+                          title={user.status === 'Active' ? 'Bấm để Khóa tài khoản' : 'Bấm để Kích hoạt lại'}
+                          className={`px-3 py-1 rounded-full text-[11px] font-semibold cursor-pointer transition-all inline-flex items-center gap-1.5 shadow-xs ${
                             user.status === 'Active'
-                              ? 'bg-emerald-950/60 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-900/50'
-                              : 'bg-slate-800 text-slate-500 border border-slate-700 hover:bg-slate-700'
+                              ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-900/60 hover:border-emerald-400'
+                              : 'bg-rose-950/70 text-rose-300 border border-rose-500/40 hover:bg-rose-900/60 hover:border-rose-400'
                           }`}
                         >
-                          {user.status === 'Active' ? '● Hoạt động' : '○ Bị khóa'}
+                          {user.status === 'Active' ? (
+                            <>
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                              <span>Hoạt động</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3 text-rose-400" />
+                              <span>Đã bị khóa</span>
+                            </>
+                          )}
                         </button>
                       </td>
 
