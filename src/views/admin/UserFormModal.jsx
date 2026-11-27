@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { X, UserPlus, Save, Shield, Mail, Hash, Building2 } from 'lucide-react';
+import { X, UserPlus, Save, Shield, Mail, Hash, Building2, Lock, Eye, EyeOff } from 'lucide-react';
 
 export default function UserFormModal({
   isOpen,
@@ -11,17 +11,20 @@ export default function UserFormModal({
   const [formData, setFormData] = useState({
     name: '',
     email: '',
+    password: 'password123',
     studentId: '',
     faculty: 'Khoa Khoa học Máy tính',
     role: 'Member',
     status: 'Active',
   });
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     if (initialData && mode === 'edit') {
       setFormData({
         name: initialData.name || '',
         email: initialData.email || '',
+        password: '',
         studentId: initialData.studentId || '',
         faculty: initialData.faculty || 'Khoa Khoa học Máy tính',
         role: initialData.role || 'Member',
@@ -31,6 +34,7 @@ export default function UserFormModal({
       setFormData({
         name: '',
         email: '',
+        password: 'password123',
         studentId: '',
         faculty: 'Khoa Khoa học Máy tính',
         role: 'Member',
@@ -45,6 +49,9 @@ export default function UserFormModal({
     e.preventDefault();
     if (!formData.name.trim()) return alert('Vui lòng nhập họ và tên!');
     if (!formData.email.trim()) return alert('Vui lòng nhập email VKU!');
+    if (mode === 'create' && (!formData.password || formData.password.length < 6)) {
+      return alert('Mật khẩu khởi tạo phải có tối thiểu 6 ký tự!');
+    }
     onSubmit(formData);
   };
 
@@ -107,16 +114,26 @@ export default function UserFormModal({
           {/* 2. Email & Student ID */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center gap-1.5">
-                <Mail className="w-3.5 h-3.5 text-purple-400" />
-                <span>Email trường VKU</span> <span className="text-rose-400">*</span>
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Mail className="w-3.5 h-3.5 text-purple-400" />
+                  <span>Email trường VKU</span> <span className="text-rose-400">*</span>
+                </label>
+                {mode === 'edit' && (
+                  <span className="text-[10px] text-slate-500 font-mono">Định danh cố định</span>
+                )}
+              </div>
               <input
                 type="email"
                 value={formData.email}
+                disabled={mode === 'edit'}
                 onChange={(e) => setFormData({ ...formData, email: e.target.value })}
-                placeholder="cuonglq.24ai@vku.udn.vn"
-                className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-600"
+                placeholder="sinhvien@vku.udn.vn"
+                className={`w-full px-3.5 py-2.5 border rounded-xl text-xs placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-600 ${
+                  mode === 'edit'
+                    ? 'bg-slate-900/50 border-slate-800 text-slate-400 cursor-not-allowed font-mono'
+                    : 'bg-slate-900 border-slate-800 text-white'
+                }`}
                 required
               />
             </div>
@@ -135,6 +152,56 @@ export default function UserFormModal({
               />
             </div>
           </div>
+
+          {/* 3. Password (chỉ hiển thị khi CẤP TÀI KHOẢN MỚI) */}
+          {mode === 'create' ? (
+            <div>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Mật khẩu khởi tạo</span>
+                  <span className="text-rose-400">*</span>
+                </span>
+                <span className="text-[10px] text-slate-400 font-mono">Mặc định: 123456</span>
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={formData.password}
+                  onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                  placeholder="Nhập mật khẩu (tối thiểu 6 ký tự)..."
+                  className="w-full px-3.5 py-2.5 pr-10 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-600 font-mono"
+                  required
+                  minLength={6}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Sinh viên dùng Email và Mật khẩu này để đăng nhập ngay vào hệ thống AI SmartMeet.
+              </p>
+            </div>
+          ) : (
+            <div className="p-3 rounded-2xl bg-slate-900/60 border border-slate-800 flex items-center justify-between">
+              <div>
+                <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Mật khẩu tài khoản</span>
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  Mật khẩu được bảo mật bởi Firebase Authentication
+                </div>
+              </div>
+              <span className="text-[10px] font-mono px-2 py-1 rounded-lg bg-slate-800 text-slate-400 border border-slate-700">
+                Đã mã hóa
+              </span>
+            </div>
+          )}
 
           {/* 3. Faculty */}
           <div>

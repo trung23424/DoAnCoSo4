@@ -11,6 +11,7 @@ export default function AdminView({ onBackToUserApp }) {
   const {
     adminTab,
     setAdminTab,
+    users,
     metrics,
     aiEngineStats,
     policies,
@@ -20,6 +21,7 @@ export default function AdminView({ onBackToUserApp }) {
     roleFilter,
     setRoleFilter,
     filteredUsers,
+    isLoadingUsers,
     toastMessage,
     // Modals & User state
     isCreateModalOpen,
@@ -60,7 +62,7 @@ export default function AdminView({ onBackToUserApp }) {
       <AdminSidebar
         adminTab={adminTab}
         setAdminTab={setAdminTab}
-        totalUsers={metrics.totalUsers}
+        totalUsers={users.length > 0 ? users.length : metrics.totalUsers}
         activeMeetingsCount={activeMeetings.length}
         onBackToUserApp={onBackToUserApp}
       />
@@ -102,6 +104,7 @@ export default function AdminView({ onBackToUserApp }) {
         {adminTab === 'overview' && (
           <AdminOverviewTab
             metrics={metrics}
+            users={users}
             activeMeetings={activeMeetings}
             aiEngineStats={aiEngineStats}
             onForceEndMeeting={handleForceEndMeeting}
@@ -115,6 +118,7 @@ export default function AdminView({ onBackToUserApp }) {
             roleFilter={roleFilter}
             setRoleFilter={setRoleFilter}
             filteredUsers={filteredUsers}
+            isLoadingUsers={isLoadingUsers}
             onRoleChange={handleRoleChange}
             onToggleStatus={handleToggleStatus}
             // Modals props

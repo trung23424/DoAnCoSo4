@@ -104,9 +104,9 @@ export const createMeetingInFirestore = async (config, currentUser) => {
 };
 
 /**
- * 2. Lắng nghe danh sách cuộc họp của TỪNG TÀI KHOẢN THEO THỜI GIAN THỰC (onSnapshot)
- * - Tài khoản thường: Chỉ tải cuộc họp do chính tài khoản đó tạo (hostId === currentUser.id)
- * - Tài khoản Admin: Có thể xem toàn bộ hệ thống
+ * 2. Lắng nghe danh sách cuộc họp CÁ NHÂN theo thời gian thực (onSnapshot)
+ * Luôn lọc theo hostId === currentUser.id — đảm bảo Data Isolation
+ * Dùng cho: Meeting History cá nhân & Dashboard Home
  */
 export const subscribeUserMeetings = (currentUser, callback) => {
   if (!currentUser?.id && !currentUser?.uid) {
@@ -115,17 +115,10 @@ export const subscribeUserMeetings = (currentUser, callback) => {
   }
 
   const userId = currentUser.id || currentUser.uid;
-  const isAdmin = currentUser.role === 'Admin';
-
   const meetingsCol = collection(db, 'meetings');
 
-  // Query: Nếu là Admin xem toàn bộ, nếu là User chỉ xem phòng do mình làm Host
-  let q;
-  if (isAdmin) {
-    q = query(meetingsCol);
-  } else {
-    q = query(meetingsCol, where('hostId', '==', userId));
-  }
+  // Luôn chỉ lấy cuộc họp do chính tài khoản này làm Host
+  const q = query(meetingsCol, where('hostId', '==', userId));
 
   return onSnapshot(
     q,
@@ -141,6 +134,32 @@ export const subscribeUserMeetings = (currentUser, callback) => {
     },
     (err) => {
       console.warn('Lỗi lắng nghe cuộc họp Firestore:', err);
+      callback([]);
+    }
+  );
+};
+
+/**
+ * 2b. Lắng nghe TOÀN BỘ cuộc họp hệ thống theo thời gian thực (onSnapshot)
+ * Dành riêng cho Admin Portal → Giám sát P2P Trực tiếp (AdminMeetingsTab)
+ */
+export const subscribeAllMeetings = (callback) => {
+  const meetingsCol = collection(db, 'meetings');
+  const q = query(meetingsCol);
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const meetings = [];
+      snapshot.forEach((docSnap) => {
+        meetings.push(docSnap.data());
+      });
+
+      meetings.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      callback(meetings);
+    },
+    (err) => {
+      console.warn('Lỗi lắng nghe toàn bộ cuộc họp (Admin):', err);
       callback([]);
     }
   );
@@ -224,5 +243,31 @@ export const updateMeetingDurationInFirestore = async (
   } catch (err) {
     console.warn('Lỗi cập nhật duration cuộc họp:', err);
   }
+};
+
+/**
+ * 6. Buộc kết thúc cuộc họp từ Admin Portal
+ * Cập nhật status: 'completed', gắn cờ isForceClosed: true, lưu thời điểm đóng
+ */
+export const forceEndMeetingInFirestore = async (meetingId) => {
+  if (!meetingId) return;
+  const now = new Date();
+  const timeStr = now.toLocaleTimeString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const meetingRef = doc(db, 'meetings', meetingId);
+  await setDoc(
+    meetingRef,
+    {
+      status: 'completed',
+      summaryStatus: 'Cuộc họp đã được quản trị viên đóng',
+      isForceClosed: true,
+      closedAt: now.toISOString(),
+      closedTime: timeStr,
+      peersCount: 0,
+    },
+    { merge: true }
+  );
 };
 

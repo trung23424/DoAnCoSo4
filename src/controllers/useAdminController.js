@@ -1,11 +1,50 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import adminData from '../models/adminMock.json';
+import {
+  subscribeAllMeetings,
+  forceEndMeetingInFirestore,
+} from '../services/meetingsService';
+import {
+  fetchAdminUsersFromFirestore,
+  updateUserRoleInFirestore,
+  toggleUserStatusInFirestore,
+  deleteUserFromFirestore,
+  createUserInFirestore,
+  updateUserInFirestore,
+  exportUsersToCSV,
+} from '../services/adminService';
 
 export default function useAdminController() {
   const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'users' | 'meetings' | 'ai-quota'
-  const [users, setUsers] = useState(adminData.users);
-  const [activeMeetings, setActiveMeetings] = useState(adminData.activeMeetings);
-  const [metrics, setMetrics] = useState(adminData.metrics);
+
+  // Ưu tiên nạp danh sách tài khoản từ bộ nhớ đệm LocalStorage để khi F5 hiển thị ngay 0ms (không bị chớp 0)
+  const [users, setUsers] = useState(() => {
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_admin_users');
+      return cached ? JSON.parse(cached) : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [activeMeetings, setActiveMeetings] = useState([]);
+
+  const [metrics, setMetrics] = useState(() => {
+    let initialCount = 0;
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_admin_users');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        initialCount = parsed.length;
+      }
+    } catch (e) {}
+    return {
+      ...adminData.metrics,
+      totalUsers: initialCount,
+    };
+  });
+
   const [aiEngineStats] = useState(adminData.aiEngineStats);
 
   // AI Policies
@@ -36,6 +75,57 @@ export default function useAdminController() {
     setTimeout(() => setToastMessage(null), 2500);
   };
 
+  // Tải danh sách người dùng thực tế từ Cloud Firestore
+  useEffect(() => {
+    let isMounted = true;
+    const loadUsers = async () => {
+      // Chỉ hiện loading nếu chưa có dữ liệu trong cache
+      if (users.length === 0) {
+        setIsLoadingUsers(true);
+      }
+      try {
+        const data = await fetchAdminUsersFromFirestore();
+        if (isMounted && data && data.length > 0) {
+          setUsers(data);
+          try {
+            localStorage.setItem('ai_smartmeet_admin_users', JSON.stringify(data));
+          } catch (e) {}
+          setMetrics((prev) => ({
+            ...prev,
+            totalUsers: data.length,
+          }));
+        }
+      } catch (err) {
+        console.warn('Lỗi load users từ Firestore:', err);
+      } finally {
+        if (isMounted) setIsLoadingUsers(false);
+      }
+    };
+
+    loadUsers();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Tự động đồng bộ cache khi danh sách users thay đổi
+  useEffect(() => {
+    if (users.length > 0) {
+      try {
+        localStorage.setItem('ai_smartmeet_admin_users', JSON.stringify(users));
+      } catch (e) {}
+    }
+  }, [users]);
+
+  // Lắng nghe danh sách toàn bộ cuộc họp Cloud Firestore theo thời gian thực (Admin P2P Monitor)
+  useEffect(() => {
+    const unsubscribe = subscribeAllMeetings((allMeetings) => {
+      setActiveMeetings(allMeetings || []);
+    });
+
+    return () => unsubscribe && unsubscribe();
+  }, []);
+
   // Mở modal tạo người dùng mới
   const handleOpenCreateModal = () => {
     setSelectedUser(null);
@@ -61,76 +151,104 @@ export default function useAdminController() {
   };
 
   // Thêm người dùng mới (Create)
-  const handleCreateUser = (newUser) => {
-    const created = {
-      id: `u-${Date.now()}`,
-      name: newUser.name || 'Sinh viên VKU',
-      email: newUser.email || 'sinhvien@vku.udn.vn',
-      studentId: newUser.studentId || '24AI000',
-      role: newUser.role || 'Member',
-      faculty: newUser.faculty || 'Khoa Khoa học Máy tính',
-      status: newUser.status || 'Active',
-      meetingsCreated: 0,
-      lastActive: 'Vừa xong',
-      avatar: (newUser.name || 'SV').split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase(),
-    };
-
-    setUsers((prev) => [created, ...prev]);
-    setMetrics((prev) => ({
-      ...prev,
-      totalUsers: prev.totalUsers + 1,
-    }));
-    setIsCreateModalOpen(false);
-    showToast(`Đã cấp tài khoản thành công cho ${created.name}!`);
+  const handleCreateUser = async (newUser) => {
+    try {
+      const created = await createUserInFirestore(newUser);
+      setUsers((prev) => [created, ...prev.filter((u) => u.id !== created.id)]);
+      setMetrics((prev) => ({
+        ...prev,
+        totalUsers: prev.totalUsers + 1,
+      }));
+      setIsCreateModalOpen(false);
+      showToast(`Đã cấp tài khoản thành công cho ${created.name}! Mật khẩu: ${newUser.password || 'password123'}`);
+    } catch (e) {
+      console.warn('Lỗi tạo user:', e);
+      alert(e.message || 'Có lỗi xảy ra khi tạo tài khoản');
+    }
   };
 
   // Cập nhật người dùng (Update)
-  const handleUpdateUser = (updatedData) => {
+  const handleUpdateUser = async (updatedData) => {
     if (!selectedUser) return;
-    setUsers((prev) =>
-      prev.map((u) => (u.id === selectedUser.id ? { ...u, ...updatedData } : u))
-    );
-    setIsEditModalOpen(false);
-    showToast(`Đã cập nhật thông tin của ${updatedData.name || selectedUser.name}!`);
+    try {
+      await updateUserInFirestore(selectedUser.id, updatedData);
+      setUsers((prev) =>
+        prev.map((u) => (u.id === selectedUser.id ? { ...u, ...updatedData } : u))
+      );
+      setIsEditModalOpen(false);
+      showToast(`Đã cập nhật thông tin của ${updatedData.name || selectedUser.name}!`);
+    } catch (e) {
+      console.warn('Lỗi cập nhật user:', e);
+      showToast('Có lỗi xảy ra khi cập nhật tài khoản');
+    }
   };
 
   // Xác nhận xóa người dùng (Delete)
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = async () => {
     if (!selectedUser) return;
     const name = selectedUser.name;
-    setUsers((prev) => prev.filter((u) => u.id !== selectedUser.id));
-    setMetrics((prev) => ({
-      ...prev,
-      totalUsers: Math.max(0, prev.totalUsers - 1),
-    }));
-    setIsDeleteModalOpen(false);
-    showToast(`Đã xóa vĩnh viễn tài khoản ${name}!`);
+    const userId = selectedUser.id;
+    try {
+      await deleteUserFromFirestore(userId);
+      setUsers((prev) => prev.filter((u) => u.id !== userId));
+      setMetrics((prev) => ({
+        ...prev,
+        totalUsers: Math.max(0, prev.totalUsers - 1),
+      }));
+      setIsDeleteModalOpen(false);
+      showToast(`Đã xóa vĩnh viễn tài khoản ${name}!`);
+    } catch (e) {
+      console.warn('Lỗi xóa user:', e);
+      showToast('Có lỗi xảy ra khi xóa tài khoản');
+    }
   };
 
   // Thay đổi vai trò người dùng (Admin / Host / Member)
-  const handleRoleChange = (userId, newRole) => {
+  const handleRoleChange = async (userId, newRole) => {
+    const target = users.find((u) => u.id === userId);
     setUsers((prev) =>
       prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u))
     );
-    const target = users.find((u) => u.id === userId);
     showToast(`Đã chuyển vai trò của ${target?.name} thành ${newRole}!`);
+
+    try {
+      await updateUserRoleInFirestore(userId, newRole);
+    } catch (e) {
+      console.warn('Lỗi cập nhật vai trò Firestore:', e);
+    }
   };
 
-  // Bật/tắt trạng thái hoạt động của tài khoản
-  const handleToggleStatus = (userId) => {
+  // Bật/tắt trạng thái hoạt động của tài khoản (Active <-> Inactive)
+  const handleToggleStatus = async (userId) => {
+    const target = users.find((u) => u.id === userId);
+    if (!target) return;
+    const newStatus = target.status === 'Active' ? 'Inactive' : 'Active';
+
     setUsers((prev) =>
-      prev.map((u) =>
-        u.id === userId
-          ? { ...u, status: u.status === 'Active' ? 'Inactive' : 'Active' }
-          : u
-      )
+      prev.map((u) => (u.id === userId ? { ...u, status: newStatus } : u))
     );
-    showToast('Đã cập nhật trạng thái kích hoạt tài khoản!');
+    showToast(
+      newStatus === 'Inactive'
+        ? `Đã khóa tài khoản của ${target.name}!`
+        : `Đã kích hoạt lại tài khoản cho ${target.name}!`
+    );
+
+    try {
+      await toggleUserStatusInFirestore(userId, target.status);
+    } catch (e) {
+      console.warn('Lỗi cập nhật trạng thái kích hoạt Firestore:', e);
+    }
   };
 
   // Xuất danh sách Excel / CSV
   const handleExportUsers = () => {
-    showToast('Đang tạo và tải tệp CSV danh sách người dùng VKU...');
+    try {
+      const result = exportUsersToCSV(users);
+      showToast(`Đã xuất CSV thành công! (${result.totalUsers} tài khoản → ${result.fileName})`);
+    } catch (err) {
+      console.warn('Lỗi xuất CSV:', err);
+      showToast(err.message || 'Có lỗi xảy ra khi xuất CSV');
+    }
   };
 
   // Cập nhật chính sách AI Quota
@@ -140,15 +258,22 @@ export default function useAdminController() {
     showToast('Đã cập nhật chính sách hạn mức AI thành công!');
   };
 
-  // Buộc kết thúc cuộc họp đang diễn ra
-  const handleForceEndMeeting = (meetingId) => {
-    if (window.confirm('Bạn có chắc chắn muốn buộc đóng phòng họp này?')) {
-      setActiveMeetings((prev) => prev.filter((m) => m.id !== meetingId));
-      setMetrics((prev) => ({
-        ...prev,
-        activeMeetingsCount: Math.max(0, prev.activeMeetingsCount - 1),
-      }));
-      showToast('Đã đóng phòng họp thành công!');
+  // Buộc kết thúc cuộc họp đang diễn ra (Admin Force End trên Cloud Firestore)
+  const handleForceEndMeeting = async (meetingId) => {
+    if (!meetingId) return;
+    if (window.confirm(`Bạn có chắc chắn muốn buộc đóng phòng họp ${meetingId}?`)) {
+      try {
+        await forceEndMeetingInFirestore(meetingId);
+        setActiveMeetings((prev) =>
+          prev.map((m) =>
+            m.id === meetingId ? { ...m, status: 'completed', peersCount: 0 } : m
+          )
+        );
+        showToast(`Đã đóng phòng họp ${meetingId} thành công trên Cloud Firestore!`);
+      } catch (err) {
+        console.warn('Lỗi khi đóng phòng họp:', err);
+        showToast('Có lỗi xảy ra khi đóng phòng họp');
+      }
     }
   };
 
@@ -181,6 +306,7 @@ export default function useAdminController() {
   return {
     adminTab,
     setAdminTab,
+    users,
     metrics,
     aiEngineStats,
     policies,
@@ -190,6 +316,7 @@ export default function useAdminController() {
     roleFilter,
     setRoleFilter,
     filteredUsers,
+    isLoadingUsers,
     toastMessage,
     // Modals
     isCreateModalOpen,

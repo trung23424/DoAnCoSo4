@@ -98,29 +98,31 @@ export default function Sidebar({
               )}
             </button>
 
-            {/* Admin Portal (Quản trị hệ thống) */}
-            <div className="pt-2 mt-2 border-t border-slate-100">
-              <button
-                onClick={() => onNavigate && onNavigate('admin')}
-                className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-semibold text-sm transition-all cursor-pointer ${
-                  currentTab === 'admin'
-                    ? 'bg-purple-100/80 text-purple-900 shadow-sm border border-purple-200'
-                    : 'text-purple-700 hover:bg-purple-50/70'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <ShieldCheck
-                    className={`w-4 h-4 ${
-                      currentTab === 'admin' ? 'text-purple-700' : 'text-purple-600'
-                    }`}
-                  />
-                  <span>Admin Portal</span>
-                </div>
-                <span className="text-[10px] font-bold bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full border border-purple-200">
-                  Quản trị
-                </span>
-              </button>
-            </div>
+            {/* Admin Portal (Quản trị hệ thống) - RBAC Access Guard: Chỉ tài khoản Admin mới thấy */}
+            {currentUser?.role === 'Admin' && (
+              <div className="pt-2 mt-2 border-t border-slate-100">
+                <button
+                  onClick={() => onNavigate && onNavigate('admin')}
+                  className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl font-semibold text-sm transition-all cursor-pointer ${
+                    currentTab === 'admin'
+                      ? 'bg-purple-100/80 text-purple-900 shadow-sm border border-purple-200'
+                      : 'text-purple-700 hover:bg-purple-50/70'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <ShieldCheck
+                      className={`w-4 h-4 ${
+                        currentTab === 'admin' ? 'text-purple-700' : 'text-purple-600'
+                      }`}
+                    />
+                    <span>Admin Portal</span>
+                  </div>
+                  <span className="text-[10px] font-bold bg-purple-100 text-purple-700 px-2 py-0.5 rounded-full border border-purple-200">
+                    Quản trị
+                  </span>
+                </button>
+              </div>
+            )}
           </nav>
         </div>
       </div>
