@@ -63,27 +63,35 @@ export default function AdminMeetingsTab({
                     <div className="font-bold text-white text-base">{room.title}</div>
                     <div className="text-xs font-mono text-purple-400 mt-0.5">{room.id}</div>
                   </div>
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                  {room.status === 'completed' ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700">
+                      Đã kết thúc
+                    </span>
+                  ) : (
+                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                  )}
                 </div>
 
                 <div className="space-y-2 text-xs">
                   <div className="flex justify-between py-1 border-b border-slate-800">
                     <span className="text-slate-400">Người chủ trì (Host):</span>
-                    <span className="font-semibold text-white">{room.host}</span>
+                    <span className="font-semibold text-white">{room.host || room.hostName || 'Thành viên VKU'}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-800">
                     <span className="text-slate-400">Số lượng kết nối Peer:</span>
                     <span className="font-semibold text-emerald-400">
-                      {room.peersCount} thành viên
+                      {room.peersCount || room.participants?.length || 1} thành viên
                     </span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-slate-800">
                     <span className="text-slate-400">Mạng ngang hàng & Độ trễ:</span>
-                    <span className="font-mono text-slate-300">{room.network}</span>
+                    <span className="font-mono text-slate-300">{room.network || 'P2P Mesh WebRTC (STUN)'}</span>
                   </div>
                   <div className="flex justify-between py-1">
                     <span className="text-slate-400">Thu âm MediaRecorder:</span>
-                    <span className="font-bold text-rose-400">Đang ghi âm (WAV 16kHz)</span>
+                    <span className="font-bold text-rose-400">
+                      {room.status === 'completed' ? 'Đã lưu biên bản AI' : 'Đang ghi âm (WAV 16kHz)'}
+                    </span>
                   </div>
                 </div>
 
@@ -97,13 +105,22 @@ export default function AdminMeetingsTab({
                     <span>Chi tiết Mesh</span>
                   </button>
 
-                  <button
-                    onClick={() => onForceEndMeeting && onForceEndMeeting(room.id)}
-                    className="py-2 rounded-xl bg-rose-950/80 border border-rose-600/40 text-rose-300 font-bold text-xs hover:bg-rose-900 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-                  >
-                    <AlertOctagon className="w-3.5 h-3.5 text-rose-400" />
-                    <span>Đóng phòng</span>
-                  </button>
+                  {room.status === 'completed' ? (
+                    <button
+                      disabled
+                      className="py-2 rounded-xl bg-slate-800/40 border border-slate-800 text-slate-500 font-medium text-xs cursor-not-allowed flex items-center justify-center gap-1.5"
+                    >
+                      <span>Đã đóng phòng</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => onForceEndMeeting && onForceEndMeeting(room.id)}
+                      className="py-2 rounded-xl bg-rose-950/80 border border-rose-600/40 text-rose-300 font-bold text-xs hover:bg-rose-900 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <AlertOctagon className="w-3.5 h-3.5 text-rose-400" />
+                      <span>Đóng phòng</span>
+                    </button>
+                  )}
                 </div>
               </div>
             ))}
@@ -150,7 +167,7 @@ export default function AdminMeetingsTab({
                 <div className="font-semibold text-slate-300">Danh sách kết nối Peer hiện tại:</div>
                 <div className="space-y-1.5 font-mono text-[11px]">
                   <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between text-slate-300">
-                    <span>Host: {inspectingRoom.host}</span>
+                    <span>Host: {inspectingRoom.host || inspectingRoom.hostName || 'Thành viên VKU'}</span>
                     <span className="text-emerald-400">RTT: 18ms · 0% loss</span>
                   </div>
                   <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between text-slate-300">

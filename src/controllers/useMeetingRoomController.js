@@ -1,4 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { db } from '../services/firebase';
 import meetingRoomData from '../models/meetingRoomMock.json';
 import {
   getLocalMediaStream,
@@ -474,6 +476,34 @@ export default function useMeetingRoomController({
       }
     }, 1200);
   };
+
+  // Lắng nghe trạng thái phòng từ Cloud Firestore: Nếu Admin buộc đóng phòng -> tự động kết thúc an toàn
+  const isForceClosedHandledRef = useRef(false);
+  useEffect(() => {
+    if (!roomId) return;
+    isForceClosedHandledRef.current = false;
+    const meetingDocRef = doc(db, 'meetings', roomId);
+
+    const unsubscribe = onSnapshot(
+      meetingDocRef,
+      (docSnap) => {
+        if (docSnap.exists() && !isForceClosedHandledRef.current) {
+          const data = docSnap.data();
+          if (data.isForceClosed) {
+            isForceClosedHandledRef.current = true;
+            console.warn(`[MeetingRoom] Phòng ${roomId} đã bị Admin buộc kết thúc.`);
+            alert('Thông báo: Cuộc họp này đã được Quản trị viên (Admin) buộc kết thúc!');
+            handleEndMeeting();
+          }
+        }
+      },
+      (err) => {
+        console.warn('[MeetingRoom] Lỗi lắng nghe trạng thái phòng Firestore:', err);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [roomId]);
 
   // Thông tin mạng P2P hiển thị
   const p2pNetworkInfo = {

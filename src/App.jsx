@@ -57,12 +57,30 @@ function App() {
     return () => unsubscribe && unsubscribe();
   }, []);
 
+  // RBAC Access Guard: Nếu đang ở view 'admin' nhưng tài khoản không phải Admin -> tự động chuyển về 'home'
+  useEffect(() => {
+    if (currentView === 'admin' && currentUser && currentUser.role !== 'Admin') {
+      setCurrentView('home');
+      try {
+        localStorage.setItem('ai_smartmeet_current_view', 'home');
+      } catch (e) {}
+    }
+  }, [currentView, currentUser]);
+
   // Modal tạo phòng họp mới
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [activeRoomConfig, setActiveRoomConfig] = useState(null);
 
   // Chuyển hướng Tab trên Sidebar & lưu lại vào localStorage
   const handleNavigate = (tab) => {
+    // RBAC Guard: Kiểm tra quyền Admin trước khi cho phép vào Admin Portal
+    if (tab === 'admin') {
+      if (currentUser?.role !== 'Admin') {
+        alert('Truy cập bị từ chối: Khu vực Quản trị viên chỉ dành riêng cho tài khoản có vai trò Admin.');
+        return;
+      }
+    }
+
     if (
       tab === 'home' ||
       tab === 'history' ||
@@ -218,9 +236,20 @@ function App() {
         />
       )}
 
-      {/* 5. Màn hình Quản trị viên Admin Portal (RBAC & Giám sát hệ thống) */}
+      {/* 5. Màn hình Quản trị viên Admin Portal (RBAC Guard) */}
       {currentView === 'admin' && (
-        <AdminView onBackToUserApp={() => handleNavigate('home')} />
+        currentUser?.role === 'Admin' ? (
+          <AdminView onBackToUserApp={() => handleNavigate('home')} />
+        ) : (
+          <DashboardView
+            onNavigate={handleNavigate}
+            onViewSummary={handleOpenSummary}
+            onStartMeeting={handleOpenCreateModal}
+            onJoinMeeting={handleJoinMeeting}
+            currentUser={currentUser}
+            onLogout={handleLogout}
+          />
+        )
       )}
 
       {/* 6. Màn hình Phòng họp trực tuyến WebRTC P2P */}

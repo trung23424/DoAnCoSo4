@@ -14,6 +14,26 @@ import {
   sendPasswordResetEmail,
 } from 'firebase/auth';
 import { auth, db } from './firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+
+/**
+ * Helper: Đợi Firebase Auth xác thực xong trước khi truy vấn Firestore
+ * Giải quyết lỗi F5 reload trực tiếp vào Admin → auth chưa sẵn sàng → Firestore trả rỗng
+ */
+const waitForAuth = () => {
+  return new Promise((resolve) => {
+    if (auth.currentUser) {
+      resolve(auth.currentUser);
+      return;
+    }
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      unsubscribe();
+      resolve(user);
+    });
+    // Timeout tối đa 5 giây (trường hợp chưa đăng nhập)
+    setTimeout(() => resolve(null), 5000);
+  });
+};
 
 /**
  * Gửi email đặt lại mật khẩu cho thành viên
@@ -50,9 +70,12 @@ const firebaseConfig = {
  */
 export const fetchAdminUsersFromFirestore = async () => {
   try {
+    // 1. Chờ Firebase Auth khôi phục phiên sau khi F5 (đảm bảo quyền truy vấn)
+    await waitForAuth();
+
     const usersCol = collection(db, 'users');
     const getDocsPromise = getDocs(usersCol);
-    const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 2000));
+    const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve(null), 8000));
     const snapshot = await Promise.race([getDocsPromise, timeoutPromise]);
 
     const firestoreUsers = [];
@@ -85,12 +108,33 @@ export const fetchAdminUsersFromFirestore = async () => {
           createdAt: data.createdAt || null,
         });
       });
+
+      // Lưu bộ nhớ đệm LocalStorage để khi F5 trang Admin sẽ nạp tức thì 0ms
+      if (firestoreUsers.length > 0) {
+        try {
+          localStorage.setItem('ai_smartmeet_admin_users', JSON.stringify(firestoreUsers));
+        } catch (e) {}
+      }
+      return firestoreUsers;
     }
+
+    // Nếu snapshot rỗng/timeout, lấy từ bộ nhớ đệm dự phòng
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_admin_users');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (parsed.length > 0) return parsed;
+      }
+    } catch (e) {}
 
     // Trả về 100% danh sách tài khoản thực tế đọc từ Cloud Firestore
     return firestoreUsers;
   } catch (error) {
     console.warn('Lỗi đọc danh sách người dùng Firestore:', error);
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_admin_users');
+      if (cached) return JSON.parse(cached);
+    } catch (e) {}
     return [];
   }
 };
@@ -283,3 +327,77 @@ export const createUserInFirestore = async (userData) => {
   }
 };
 
+
+/**
+ * 7. Xuất danh sách người dùng ra file CSV chuẩn UTF-8 with BOM
+ * Mở đúng tiếng Việt trên Microsoft Excel mà không cần chỉnh encoding
+ * @param {Array} users - Mảng users đang hiển thị trên bảng (đã lọc)
+ */
+export const exportUsersToCSV = (users) => {
+  if (!users || users.length === 0) {
+    throw new Error('Không có dữ liệu người dùng để xuất.');
+  }
+
+  // Tiêu đề các cột
+  const headers = [
+    'STT',
+    'Họ và tên',
+    'Email VKU',
+    'Mã số sinh viên (MSSV)',
+    'Khoa / Bộ môn',
+    'Vai trò (RBAC)',
+    'Trạng thái',
+    'Số cuộc họp đã tạo',
+  ];
+
+  // Escape CSV: nếu giá trị chứa dấu phẩy, xuống dòng hoặc ngoặc kép → bọc trong ""
+  const escapeCSV = (value) => {
+    const str = String(value ?? '');
+    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  // Dữ liệu từng dòng
+  const rows = users.map((user, index) => [
+    index + 1,
+    escapeCSV(user.name || user.fullName || ''),
+    escapeCSV(user.email || ''),
+    escapeCSV(user.studentId || ''),
+    escapeCSV(user.faculty || ''),
+    escapeCSV(user.role || 'Member'),
+    escapeCSV(user.status === 'Active' ? 'Hoạt động' : 'Đã khóa'),
+    user.meetingsCreated || 0,
+  ]);
+
+  // Ghép thành chuỗi CSV
+  const csvContent =
+    headers.map(escapeCSV).join(',') +
+    '\n' +
+    rows.map((row) => row.join(',')).join('\n');
+
+  // Thêm BOM (Byte Order Mark) để Excel nhận diện UTF-8
+  const BOM = '\uFEFF';
+  const blob = new Blob([BOM + csvContent], {
+    type: 'text/csv;charset=utf-8;',
+  });
+
+  // Tạo tên file với ngày hiện tại
+  const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
+  const fileName = `danh-sach-sinh-vien-vku_${today}.csv`;
+
+  // Tải xuống tự động qua thẻ <a> ẩn
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+
+  // Dọn dẹp
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+
+  return { fileName, totalUsers: users.length };
+};

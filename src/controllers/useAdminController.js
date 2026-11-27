@@ -1,20 +1,50 @@
 import { useState, useMemo, useEffect } from 'react';
 import adminData from '../models/adminMock.json';
 import {
+  subscribeAllMeetings,
+  forceEndMeetingInFirestore,
+} from '../services/meetingsService';
+import {
   fetchAdminUsersFromFirestore,
   updateUserRoleInFirestore,
   toggleUserStatusInFirestore,
   deleteUserFromFirestore,
   createUserInFirestore,
   updateUserInFirestore,
+  exportUsersToCSV,
 } from '../services/adminService';
 
 export default function useAdminController() {
   const [adminTab, setAdminTab] = useState('overview'); // 'overview' | 'users' | 'meetings' | 'ai-quota'
-  const [users, setUsers] = useState([]);
-  const [isLoadingUsers, setIsLoadingUsers] = useState(true);
-  const [activeMeetings, setActiveMeetings] = useState(adminData.activeMeetings);
-  const [metrics, setMetrics] = useState(adminData.metrics);
+
+  // Ưu tiên nạp danh sách tài khoản từ bộ nhớ đệm LocalStorage để khi F5 hiển thị ngay 0ms (không bị chớp 0)
+  const [users, setUsers] = useState(() => {
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_admin_users');
+      return cached ? JSON.parse(cached) : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [activeMeetings, setActiveMeetings] = useState([]);
+
+  const [metrics, setMetrics] = useState(() => {
+    let initialCount = 0;
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_admin_users');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        initialCount = parsed.length;
+      }
+    } catch (e) {}
+    return {
+      ...adminData.metrics,
+      totalUsers: initialCount,
+    };
+  });
+
   const [aiEngineStats] = useState(adminData.aiEngineStats);
 
   // AI Policies
@@ -49,11 +79,17 @@ export default function useAdminController() {
   useEffect(() => {
     let isMounted = true;
     const loadUsers = async () => {
-      setIsLoadingUsers(true);
+      // Chỉ hiện loading nếu chưa có dữ liệu trong cache
+      if (users.length === 0) {
+        setIsLoadingUsers(true);
+      }
       try {
         const data = await fetchAdminUsersFromFirestore();
-        if (isMounted) {
+        if (isMounted && data && data.length > 0) {
           setUsers(data);
+          try {
+            localStorage.setItem('ai_smartmeet_admin_users', JSON.stringify(data));
+          } catch (e) {}
           setMetrics((prev) => ({
             ...prev,
             totalUsers: data.length,
@@ -70,6 +106,24 @@ export default function useAdminController() {
     return () => {
       isMounted = false;
     };
+  }, []);
+
+  // Tự động đồng bộ cache khi danh sách users thay đổi
+  useEffect(() => {
+    if (users.length > 0) {
+      try {
+        localStorage.setItem('ai_smartmeet_admin_users', JSON.stringify(users));
+      } catch (e) {}
+    }
+  }, [users]);
+
+  // Lắng nghe danh sách toàn bộ cuộc họp Cloud Firestore theo thời gian thực (Admin P2P Monitor)
+  useEffect(() => {
+    const unsubscribe = subscribeAllMeetings((allMeetings) => {
+      setActiveMeetings(allMeetings || []);
+    });
+
+    return () => unsubscribe && unsubscribe();
   }, []);
 
   // Mở modal tạo người dùng mới
@@ -188,7 +242,13 @@ export default function useAdminController() {
 
   // Xuất danh sách Excel / CSV
   const handleExportUsers = () => {
-    showToast('Đang tạo và tải tệp CSV danh sách người dùng VKU...');
+    try {
+      const result = exportUsersToCSV(users);
+      showToast(`Đã xuất CSV thành công! (${result.totalUsers} tài khoản → ${result.fileName})`);
+    } catch (err) {
+      console.warn('Lỗi xuất CSV:', err);
+      showToast(err.message || 'Có lỗi xảy ra khi xuất CSV');
+    }
   };
 
   // Cập nhật chính sách AI Quota
@@ -198,15 +258,22 @@ export default function useAdminController() {
     showToast('Đã cập nhật chính sách hạn mức AI thành công!');
   };
 
-  // Buộc kết thúc cuộc họp đang diễn ra
-  const handleForceEndMeeting = (meetingId) => {
-    if (window.confirm('Bạn có chắc chắn muốn buộc đóng phòng họp này?')) {
-      setActiveMeetings((prev) => prev.filter((m) => m.id !== meetingId));
-      setMetrics((prev) => ({
-        ...prev,
-        activeMeetingsCount: Math.max(0, prev.activeMeetingsCount - 1),
-      }));
-      showToast('Đã đóng phòng họp thành công!');
+  // Buộc kết thúc cuộc họp đang diễn ra (Admin Force End trên Cloud Firestore)
+  const handleForceEndMeeting = async (meetingId) => {
+    if (!meetingId) return;
+    if (window.confirm(`Bạn có chắc chắn muốn buộc đóng phòng họp ${meetingId}?`)) {
+      try {
+        await forceEndMeetingInFirestore(meetingId);
+        setActiveMeetings((prev) =>
+          prev.map((m) =>
+            m.id === meetingId ? { ...m, status: 'completed', peersCount: 0 } : m
+          )
+        );
+        showToast(`Đã đóng phòng họp ${meetingId} thành công trên Cloud Firestore!`);
+      } catch (err) {
+        console.warn('Lỗi khi đóng phòng họp:', err);
+        showToast('Có lỗi xảy ra khi đóng phòng họp');
+      }
     }
   };
 
@@ -239,6 +306,7 @@ export default function useAdminController() {
   return {
     adminTab,
     setAdminTab,
+    users,
     metrics,
     aiEngineStats,
     policies,
