@@ -222,10 +222,14 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
             </div>
           )}
 
-          {/* Grid Layout 2x2 WebRTC Video Call */}
-          <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-4 h-full max-h-[calc(100vh-160px)]">
+          {/* Dynamic Video Grid: 1 mình: Full Spotlight; 2 người: Chia đôi 1x2 */}
+          <div
+            className={`flex-1 grid gap-4 w-full h-full min-h-0 overflow-hidden transition-all duration-300 ${
+              isPeerConnected ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
             {/* ================= TILE 1: BẢN THÂN (LOCAL USER) ================= */}
-            <div className="relative rounded-3xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl">
+            <div className="relative rounded-3xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl w-full h-full min-h-0">
               {isCamOn ? (
                 <video
                   ref={userVideoRef}
@@ -273,7 +277,7 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
 
             {/* ================= TILE 2: THÀNH VIÊN P2P (REMOTE PEER - CHỈ HIỆN KHI ĐÃ KẾT NỐI) ================= */}
             {isPeerConnected && (
-              <div className="relative rounded-3xl bg-slate-900 border border-emerald-500/60 ring-2 ring-emerald-500/20 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl">
+              <div className="relative rounded-3xl bg-slate-900 border border-emerald-500/60 ring-2 ring-emerald-500/20 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl w-full h-full min-h-0">
                 <video
                   ref={remoteVideoRef}
                   autoPlay
@@ -299,62 +303,46 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                 </div>
               </div>
             )}
+          </div>
 
-            {/* ================= TILE 3: TRỢ LÝ AI SMARTMEET (AI SECRETARY) ================= */}
-            <div className="relative rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/30 to-slate-900 border border-indigo-500/30 overflow-hidden flex items-center justify-center shadow-xl">
-              <div className="flex flex-col items-center justify-center gap-3">
-                <div className="relative">
-                  <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-600/25">
-                    <Bot className="w-10 h-10" />
-                  </div>
-                  <span className="absolute -top-1 -right-1 flex h-4 w-4">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-4 w-4 bg-emerald-500"></span>
-                  </span>
-                </div>
-                <div className="text-center">
-                  <h4 className="font-bold text-sm text-white">AI SmartMeet Secretary</h4>
-                  <p className="text-[11px] text-indigo-300 mt-0.5">Nhận dạng thời gian thực (Whisper & Gemini)</p>
-                </div>
-                {/* Simulated Audio Wave */}
-                <div className="flex items-center gap-1 mt-1">
-                  <span className="w-1 h-3 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="w-1 h-6 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="w-1 h-4 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                  <span className="w-1 h-7 bg-amber-400 rounded-full animate-bounce" style={{ animationDelay: '450ms' }} />
-                  <span className="w-1 h-3 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '600ms' }} />
-                </div>
-              </div>
-
-              {/* Top-Right: AI Core Tag */}
-              <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-full bg-indigo-950/80 backdrop-blur-md text-[10px] font-mono text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-amber-300" />
-                  <span>AI Core Active</span>
+          {/* AI Secretary Floating Badge (Gọn gàng ở góc, không chiếm ô trong lưới video) */}
+          <div className="absolute bottom-6 right-6 z-10 hidden sm:flex items-center gap-2.5 px-3.5 py-2 rounded-2xl bg-slate-900/85 backdrop-blur-xl border border-indigo-500/40 shadow-xl shadow-black/40 text-xs animate-fade-in pointer-events-auto">
+            <div className="relative flex items-center justify-center w-7 h-7 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white shadow-md shadow-indigo-600/30">
+              <Bot className="w-4 h-4" />
+              <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-white text-[11px]">AI SmartMeet</span>
+                <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-[9px] font-mono text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
+                  <Sparkles className="w-2.5 h-2.5 text-amber-300" />
+                  <span>Active</span>
                 </span>
               </div>
-
-              {/* Bottom-Left: Tag */}
-              <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800 text-xs font-semibold text-white shadow-lg">
-                <span>Trợ lý AI Cuộc họp</span>
-                <div className="w-5 h-5 rounded-full flex items-center justify-center bg-indigo-900 text-indigo-300">
-                  <Bot className="w-3 h-3" />
-                </div>
-              </div>
+              <span className="text-[10px] text-slate-400">Đang lắng nghe & ghi chép</span>
+            </div>
+            {/* Simulated Audio Wave */}
+            <div className="flex items-center gap-0.5 pl-1.5 border-l border-slate-800">
+              <span className="w-0.5 h-3 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+              <span className="w-0.5 h-5 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+              <span className="w-0.5 h-3.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+              <span className="w-0.5 h-6 bg-amber-400 rounded-full animate-bounce" style={{ animationDelay: '450ms' }} />
+              <span className="w-0.5 h-2.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '600ms' }} />
             </div>
           </div>
 
           {/* Real-time Subtitles (Live Captions Overlay do AI nhận dạng thật từ Micro) */}
           {showCaptions && liveCaption && (
-            <div className="w-full flex justify-center mt-3 z-10">
-              <div className="max-w-2xl px-5 py-2.5 rounded-2xl bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 text-center shadow-2xl animate-fade-in">
-                <p className="text-xs text-slate-200">
-                  <span className="font-bold text-amber-300 mr-1.5">
-                    ✨ [{liveCaption.speaker}]:
-                  </span>
-                  <span>{liveCaption.text}</span>
-                </p>
-              </div>
+            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl px-5 py-2.5 rounded-2xl bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 text-center shadow-2xl animate-fade-in z-20 pointer-events-auto">
+              <p className="text-xs text-slate-200">
+                <span className="font-bold text-amber-300 mr-1.5">
+                  ✨ [{liveCaption.speaker}]:
+                </span>
+                <span>{liveCaption.text}</span>
+              </p>
             </div>
           )}
         </main>
