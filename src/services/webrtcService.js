@@ -103,14 +103,42 @@ export async function checkCallExists(callId) {
 }
 
 /**
+ * Helper thiết lập các sự kiện lắng nghe trên RTCDataChannel
+ */
+function setupDataChannelEvents(channel, onDataMessage) {
+  if (!channel) return;
+  channel.onopen = () => {
+    console.log(`[WebRTC DataChannel] Kênh "${channel.label}" đã MỞ (Sẵn sàng truyền nhận P2P)`);
+  };
+  channel.onclose = () => {
+    console.log(`[WebRTC DataChannel] Kênh "${channel.label}" đã ĐÓNG`);
+  };
+  channel.onerror = (err) => {
+    console.warn(`[WebRTC DataChannel] Lỗi trên kênh "${channel.label}":`, err);
+  };
+  channel.onmessage = (event) => {
+    try {
+      const parsed = JSON.parse(event.data);
+      if (onDataMessage) {
+        onDataMessage(parsed);
+      }
+    } catch (e) {
+      if (onDataMessage) {
+        onDataMessage(event.data);
+      }
+    }
+  };
+}
+
+/**
  * 4. HOST FLOW: Khởi tạo cuộc gọi WebRTC và lưu Offer lên Firestore
  * @param {string} callId - Mã phòng họp (ID cuộc họp)
  * @param {MediaStream} localStream - Luồng Media của Host
- * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange }
- * @returns {Promise<{ pc: RTCPeerConnection, cleanup: Function }>}
+ * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange, onDataMessage }
+ * @returns {Promise<{ pc: RTCPeerConnection, remoteStream: MediaStream, cleanup: Function, sendMessage: Function }>}
  */
 export async function createCallSession(callId, localStream, callbacks = {}) {
-  const { onRemoteStream, onConnectionStateChange } = callbacks;
+  const { onRemoteStream, onConnectionStateChange, onDataMessage } = callbacks;
 
   const pc = new RTCPeerConnection(ICE_SERVERS);
   const callDocRef = doc(db, 'calls', callId);
@@ -119,6 +147,17 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
 
   const unsubscribers = [];
   const remoteStream = new MediaStream();
+
+  // Khởi tạo kênh dữ liệu ngang hàng WebRTC DataChannel (Host khởi tạo)
+  let dataChannel = null;
+  try {
+    dataChannel = pc.createDataChannel('smartmeet_sync', {
+      ordered: true,
+    });
+    setupDataChannelEvents(dataChannel, onDataMessage);
+  } catch (dcErr) {
+    console.warn('[WebRTC DataChannel] Không thể tạo DataChannel từ Host:', dcErr);
+  }
 
   // Đẩy các Track của Local Stream vào PeerConnection
   if (localStream) {
@@ -196,7 +235,26 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
   });
   unsubscribers.push(unsubAnswerCandidates);
 
+  const sendMessage = (data) => {
+    if (dataChannel && dataChannel.readyState === 'open') {
+      try {
+        const payload = typeof data === 'string' ? data : JSON.stringify(data);
+        dataChannel.send(payload);
+        return true;
+      } catch (err) {
+        console.warn('[WebRTC DataChannel] Lỗi gửi dữ liệu:', err);
+        return false;
+      }
+    }
+    return false;
+  };
+
   const cleanup = () => {
+    if (dataChannel) {
+      try {
+        dataChannel.close();
+      } catch (e) {}
+    }
     unsubscribers.forEach((unsub) => {
       try {
         unsub();
@@ -207,18 +265,18 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
     } catch (e) {}
   };
 
-  return { pc, remoteStream, cleanup };
+  return { pc, remoteStream, cleanup, sendMessage };
 }
 
 /**
  * 5. GUEST/CALLEE FLOW: Nhập mã phòng, đọc Offer và tạo Answer trả lời
  * @param {string} callId - Mã phòng họp
  * @param {MediaStream} localStream - Luồng Media của Guest
- * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange }
- * @returns {Promise<{ pc: RTCPeerConnection, cleanup: Function }>}
+ * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange, onDataMessage }
+ * @returns {Promise<{ pc: RTCPeerConnection, remoteStream: MediaStream, cleanup: Function, sendMessage: Function }>}
  */
 export async function joinCallSession(callId, localStream, callbacks = {}) {
-  const { onRemoteStream, onConnectionStateChange } = callbacks;
+  const { onRemoteStream, onConnectionStateChange, onDataMessage } = callbacks;
 
   const callDocRef = doc(db, 'calls', callId);
   const snap = await getDoc(callDocRef);
@@ -237,6 +295,13 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
 
   const unsubscribers = [];
   const remoteStream = new MediaStream();
+
+  // Lắng nghe kênh DataChannel từ Host phát sang
+  let dataChannel = null;
+  pc.ondatachannel = (event) => {
+    dataChannel = event.channel;
+    setupDataChannelEvents(dataChannel, onDataMessage);
+  };
 
   // Đẩy Track của Guest vào PeerConnection
   if (localStream) {
@@ -304,7 +369,26 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
   });
   unsubscribers.push(unsubOfferCandidates);
 
+  const sendMessage = (data) => {
+    if (dataChannel && dataChannel.readyState === 'open') {
+      try {
+        const payload = typeof data === 'string' ? data : JSON.stringify(data);
+        dataChannel.send(payload);
+        return true;
+      } catch (err) {
+        console.warn('[WebRTC DataChannel] Lỗi gửi dữ liệu:', err);
+        return false;
+      }
+    }
+    return false;
+  };
+
   const cleanup = () => {
+    if (dataChannel) {
+      try {
+        dataChannel.close();
+      } catch (e) {}
+    }
     unsubscribers.forEach((unsub) => {
       try {
         unsub();
@@ -315,5 +399,5 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
     } catch (e) {}
   };
 
-  return { pc, remoteStream, cleanup };
+  return { pc, remoteStream, cleanup, sendMessage };
 }
