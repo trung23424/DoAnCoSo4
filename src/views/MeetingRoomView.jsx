@@ -482,14 +482,29 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
 
                 {/* Live Voice Quote preview */}
                 <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300">
-                  <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1">
-                    Lời thoại gần nhất
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1 flex items-center justify-between">
+                    <span>Lời thoại gần nhất</span>
+                    {liveCaption?.speaker && (
+                      <span
+                        className={`text-[9px] font-mono px-1.5 py-0.5 rounded-md border ${
+                          liveCaption.isRemote
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {liveCaption.isRemote ? 'P2P Remote' : 'Local Mic'}
+                      </span>
+                    )}
                   </div>
                   {liveCaption?.text ? (
                     <p className="italic text-slate-200 line-clamp-2">
                       &ldquo;{liveCaption.text}&rdquo;
-                      <span className="block text-[10px] text-amber-400 font-semibold not-italic mt-0.5">
-                        — {liveCaption.speaker}
+                      <span
+                        className={`block text-[10px] font-semibold not-italic mt-1 ${
+                          liveCaption.isRemote ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        — {liveCaption.speaker} {liveCaption.isRemote ? '(Đối tác P2P)' : '(Bạn)'}
                       </span>
                     </p>
                   ) : (
@@ -556,14 +571,33 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
             </button>
           </div>
 
-          {/* Real-time Subtitles (Live Captions Overlay do AI nhận dạng thật từ Micro) */}
+          {/* Real-time Subtitles (Live Captions Overlay phân biệt đa người nói) */}
           {showCaptions && liveCaption && (
-            <div className="absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl px-5 py-2.5 rounded-2xl bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 text-center shadow-2xl animate-fade-in z-20 pointer-events-auto">
-              <p className="text-xs text-slate-200">
-                <span className="font-bold text-amber-300 mr-1.5">
-                  ✨ [{liveCaption.speaker}]:
+            <div
+              className={`absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl px-5 py-2.5 rounded-2xl backdrop-blur-xl border text-center shadow-2xl animate-fade-in z-20 pointer-events-auto transition-all ${
+                liveCaption.isRemote
+                  ? 'bg-emerald-950/90 border-emerald-500/60 shadow-emerald-950/50'
+                  : 'bg-slate-900/90 border-amber-500/50 shadow-black/50'
+              }`}
+            >
+              <p className="text-xs text-slate-200 flex items-center justify-center gap-2 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1.5 font-bold px-2.5 py-0.5 rounded-xl text-[11px] ${
+                    liveCaption.isRemote
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  }`}
+                >
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
+                  </span>
+                  <span>{liveCaption.speaker}</span>
+                  <span className="text-[9px] font-normal opacity-80">
+                    {liveCaption.isRemote ? '(Đối tác)' : '(Bạn)'}
+                  </span>
                 </span>
-                <span>{liveCaption.text}</span>
+                <span className="leading-relaxed">{liveCaption.text}</span>
               </p>
             </div>
           )}
@@ -619,6 +653,14 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                         <div>
                           <div className="text-xs font-bold text-white flex items-center gap-1.5">
                             <span>{p.name}</span>
+                            {liveCaption &&
+                              ((p.isSelf && !liveCaption.isRemote) ||
+                                (!p.isSelf && liveCaption.isRemote)) && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-[9px] text-emerald-300 border border-emerald-500/30 flex items-center gap-1 animate-pulse">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                  <span>Đang nói...</span>
+                                </span>
+                              )}
                           </div>
                           <div className="text-[11px] text-slate-400">{p.role}</div>
                         </div>
