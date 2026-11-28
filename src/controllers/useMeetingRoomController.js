@@ -73,6 +73,32 @@ export default function useMeetingRoomController({
   const pcRef = useRef(null);
   const cleanupRef = useRef(null);
   const screenTrackRef = useRef(null);
+  const sendP2PDataRef = useRef(null);
+
+  // Xử lý gói tin P2P nhận được từ máy đối tác qua WebRTC DataChannel
+  const handleIncomingP2PData = (data) => {
+    if (!data || !data.type) return;
+
+    if (data.type === 'live-caption') {
+      // Đối tác đang nói (Live Caption từ xa)
+      setLiveCaption(data.caption);
+      if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
+      if (data.caption?.isFinal) {
+        captionTimeoutRef.current = setTimeout(() => {
+          setLiveCaption(null);
+        }, 5000);
+      }
+    } else if (data.type === 'final-transcript-item') {
+      // Đối tác đã nói xong một câu thoại hoàn chỉnh
+      if (data.item) {
+        setLiveTranscript((prev) => {
+          const exists = prev.some((it) => it.id === data.item.id);
+          if (exists) return prev;
+          return [...prev, data.item];
+        });
+      }
+    }
+  };
 
   // Đồng hồ đếm thời gian họp
   useEffect(() => {
@@ -97,9 +123,37 @@ export default function useMeetingRoomController({
               setLiveCaption(null);
             }, 5000);
           }
+
+          // Phát phụ đề thời gian thực sang máy đối tác qua WebRTC DataChannel
+          if (sendP2PDataRef.current) {
+            sendP2PDataRef.current({
+              type: 'live-caption',
+              caption: {
+                ...caption,
+                speaker: speakerName,
+                isRemote: true,
+              },
+            });
+          }
         },
         onTranscriptUpdate: (list) => {
-          setLiveTranscript(list);
+          const latestItem = list[list.length - 1];
+          if (latestItem) {
+            // Cập nhật vào danh sách transcript của máy mình
+            setLiveTranscript((prev) => {
+              const exists = prev.some((it) => it.id === latestItem.id);
+              if (exists) return prev;
+              return [...prev, latestItem];
+            });
+
+            // Đồng bộ câu thoại hoàn chỉnh sang đối tác
+            if (sendP2PDataRef.current) {
+              sendP2PDataRef.current({
+                type: 'final-transcript-item',
+                item: latestItem,
+              });
+            }
+          }
         },
       });
     } else {
@@ -154,7 +208,7 @@ export default function useMeetingRoomController({
 
         setConnectionStatus('connecting');
 
-        // 2. Định nghĩa các callback khi nhận remote stream hoặc thay đổi trạng thái
+        // 2. Định nghĩa các callback khi nhận remote stream, thay đổi trạng thái hoặc nhận dữ liệu DataChannel
         const callbacks = {
           onRemoteStream: (rStream) => {
             if (!isMounted) return;
@@ -178,6 +232,10 @@ export default function useMeetingRoomController({
             } else if (state === 'disconnected' || state === 'failed') {
               setIsPeerConnected(false);
             }
+          },
+          onDataMessage: (data) => {
+            if (!isMounted || !data) return;
+            handleIncomingP2PData(data);
           },
         };
 
@@ -205,6 +263,7 @@ export default function useMeetingRoomController({
 
         pcRef.current = session.pc;
         cleanupRef.current = session.cleanup;
+        sendP2PDataRef.current = session.sendMessage;
       } catch (err) {
         console.warn('[WebRTC] Lỗi kết nối phòng họp:', err);
         if (isMounted) {
@@ -217,6 +276,7 @@ export default function useMeetingRoomController({
 
     return () => {
       isMounted = false;
+      sendP2PDataRef.current = null;
       meetingRecorder.cleanup();
       if (cleanupRef.current) {
         cleanupRef.current();
@@ -426,7 +486,8 @@ export default function useMeetingRoomController({
       setAiStep(2); // Bước 2: OpenAI Whisper STT xử lý lời thoại tiếng Việt
 
       const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
-      const fallbackList = finalTranscripts.length > 0 ? finalTranscripts : liveTranscript;
+      // Ưu tiên toàn bộ danh sách hội thoại đa bên đã được đồng bộ thời gian thực
+      const fallbackList = liveTranscript.length > 0 ? liveTranscript : finalTranscripts;
       let transcriptsToProcess = fallbackList;
 
       try {
