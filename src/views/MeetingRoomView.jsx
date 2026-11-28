@@ -24,6 +24,108 @@ import {
   Link as LinkIcon,
 } from 'lucide-react';
 
+/**
+ * Component hiển thị sóng âm Equalizer thời gian thực từ Micro sử dụng Web Audio API
+ * - Tự động bắt biên độ giọng nói từ localStream (AnalyserNode).
+ * - Khi nói chuyện: các vạch sóng nhảy múa theo độ to/nhỏ của giọng nói.
+ * - Khi im lặng hoặc tắt mic: các vạch nằm phẳng, mờ êm dịu.
+ */
+function LiveAudioVisualizer({ localStream, isMicOn, className = '' }) {
+  const [levels, setLevels] = React.useState([0.15, 0.25, 0.15, 0.3, 0.15]);
+  const animFrameRef = React.useRef(null);
+  const audioCtxRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!isMicOn || !localStream) {
+      setLevels([0.15, 0.15, 0.15, 0.15, 0.15]);
+      return;
+    }
+
+    const audioTracks = localStream.getAudioTracks();
+    if (!audioTracks || audioTracks.length === 0 || !audioTracks[0].enabled) {
+      setLevels([0.15, 0.15, 0.15, 0.15, 0.15]);
+      return;
+    }
+
+    let isCancelled = false;
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+
+      const audioCtx = new AudioContextClass();
+      audioCtxRef.current = audioCtx;
+
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+
+      const source = audioCtx.createMediaStreamSource(localStream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.65;
+      source.connect(analyser);
+
+      const bufferLength = analyser.frequencyBinCount;
+      const dataArray = new Uint8Array(bufferLength);
+
+      const tick = () => {
+        if (isCancelled) return;
+        analyser.getByteFrequencyData(dataArray);
+
+        // Chuẩn hóa 5 dải tần số đại diện của giọng nói (bins 1, 3, 5, 7, 9)
+        const b1 = Math.max(0.15, (dataArray[1] || 0) / 255);
+        const b2 = Math.max(0.2, (dataArray[3] || 0) / 255);
+        const b3 = Math.max(0.15, (dataArray[5] || 0) / 255);
+        const b4 = Math.max(0.25, (dataArray[7] || 0) / 255);
+        const b5 = Math.max(0.15, (dataArray[9] || 0) / 255);
+
+        setLevels([b1, b2, b3, b4, b5]);
+        animFrameRef.current = requestAnimationFrame(tick);
+      };
+
+      tick();
+    } catch (err) {
+      console.warn('[LiveAudioVisualizer] Lỗi khởi tạo Web Audio API:', err);
+    }
+
+    return () => {
+      isCancelled = true;
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, [localStream, isMicOn]);
+
+  const barColors = [
+    'bg-indigo-400',
+    'bg-blue-400',
+    'bg-indigo-400',
+    'bg-amber-400',
+    'bg-indigo-400',
+  ];
+
+  return (
+    <div className={`flex items-center gap-0.5 h-6 ${className}`}>
+      {levels.map((lvl, idx) => {
+        const heightPx = Math.round(lvl * 24);
+        return (
+          <span
+            key={idx}
+            className={`w-0.5 rounded-full transition-all duration-75 ${barColors[idx % barColors.length]}`}
+            style={{
+              height: `${Math.max(4, heightPx)}px`,
+              opacity: isMicOn ? (lvl > 0.25 ? 1 : 0.6) : 0.25,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 export default function MeetingRoomView({ onMeetingFinished, roomConfig, currentUser }) {
   const {
     roomTitle,
@@ -62,7 +164,7 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
 
   const [copiedId, setCopiedId] = React.useState(false);
   const [copiedLink, setCopiedLink] = React.useState(false);
-  const [isCopilotExpanded, setIsCopilotExpanded] = React.useState(false);
+  const [isSecretaryExpanded, setIsSecretaryExpanded] = React.useState(false);
 
   // Đồng bộ luồng video vào thẻ HTML Video
   React.useEffect(() => {
@@ -306,10 +408,10 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
             )}
           </div>
 
-          {/* ================= FLOATING AI COPILOT WIDGET ================= */}
+          {/* ================= FLOATING AI SECRETARY WIDGET ================= */}
           <div className="absolute bottom-6 right-6 z-30 hidden sm:flex flex-col items-end gap-2.5 pointer-events-auto">
-            {/* Expanded Copilot Flyout Panel */}
-            {isCopilotExpanded && (
+            {/* Expanded Secretary Flyout Panel */}
+            {isSecretaryExpanded && (
               <div className="w-80 p-4 rounded-3xl bg-slate-900/95 backdrop-blur-2xl border border-indigo-500/40 shadow-2xl shadow-indigo-950/70 text-xs animate-fade-in flex flex-col gap-3">
                 {/* Header */}
                 <div className="flex items-center justify-between pb-2.5 border-b border-slate-800">
@@ -318,14 +420,14 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                       <Bot className="w-4 h-4" />
                     </div>
                     <div>
-                      <h4 className="font-bold text-white text-xs">AI SmartMeet Copilot</h4>
+                      <h4 className="font-bold text-white text-xs">AI SmartMeet Secretary</h4>
                       <p className="text-[10px] text-indigo-300">Trợ lý thư ký thông minh</p>
                     </div>
                   </div>
                   <button
-                    onClick={() => setIsCopilotExpanded(false)}
+                    onClick={() => setIsSecretaryExpanded(false)}
                     className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-                    title="Đóng bảng AI Copilot"
+                    title="Đóng bảng AI Secretary"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -367,6 +469,17 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                   </span>
                 </div>
 
+                {/* Live Audio Equalizer Monitor (Web Audio API) */}
+                <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className={`w-3.5 h-3.5 ${isMicOn ? 'text-indigo-400' : 'text-slate-600'}`} />
+                    <span className="text-[11px] text-slate-400">
+                      {isMicOn ? 'Sóng âm Micro thực tế:' : 'Micro đang tắt'}
+                    </span>
+                  </div>
+                  <LiveAudioVisualizer localStream={localStream} isMicOn={isMicOn} />
+                </div>
+
                 {/* Live Voice Quote preview */}
                 <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300">
                   <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1">
@@ -403,15 +516,15 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
               </div>
             )}
 
-            {/* AI Copilot Floating Capsule (Click để mở rộng/thu gọn) */}
+            {/* AI Secretary Floating Capsule (Click để mở rộng/thu gọn) */}
             <button
-              onClick={() => setIsCopilotExpanded((prev) => !prev)}
+              onClick={() => setIsSecretaryExpanded((prev) => !prev)}
               className={`group flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/90 hover:bg-slate-900 backdrop-blur-2xl border shadow-2xl transition-all duration-300 cursor-pointer active:scale-95 ${
-                isCopilotExpanded
+                isSecretaryExpanded
                   ? 'border-indigo-400 shadow-indigo-600/30 ring-1 ring-indigo-400/40'
                   : 'border-indigo-500/50 hover:border-indigo-400 shadow-indigo-950/60'
               }`}
-              title={isCopilotExpanded ? 'Thu gọn AI Copilot' : 'Mở rộng AI Copilot'}
+              title={isSecretaryExpanded ? 'Thu gọn AI Secretary' : 'Mở rộng AI Secretary'}
             >
               {/* Bot Avatar Glowing */}
               <div className="relative flex items-center justify-center w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-600 via-blue-600 to-violet-600 text-white shadow-md shadow-indigo-600/40 group-hover:scale-105 transition-transform">
@@ -425,7 +538,7 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
               {/* Info text */}
               <div className="flex flex-col text-left">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-bold text-white text-[11px] tracking-wide">AI Copilot</span>
+                  <span className="font-bold text-white text-[11px] tracking-wide">AI Secretary</span>
                   <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/25 text-[9px] font-mono font-semibold text-indigo-300 border border-indigo-400/30 flex items-center gap-0.5">
                     <Sparkles className="w-2.5 h-2.5 text-amber-300" />
                     <span>Live</span>
@@ -436,13 +549,9 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                 </span>
               </div>
 
-              {/* Audio Equalizer wave */}
-              <div className="flex items-center gap-0.5 pl-2 border-l border-slate-700/80">
-                <span className="w-0.5 h-3 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                <span className="w-0.5 h-5 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                <span className="w-0.5 h-3.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                <span className="w-0.5 h-6 bg-amber-400 rounded-full animate-bounce" style={{ animationDelay: '450ms' }} />
-                <span className="w-0.5 h-2.5 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '600ms' }} />
+              {/* Sóng âm Micro thật (Web Audio API) */}
+              <div className="pl-2 border-l border-slate-700/80">
+                <LiveAudioVisualizer localStream={localStream} isMicOn={isMicOn} />
               </div>
             </button>
           </div>
