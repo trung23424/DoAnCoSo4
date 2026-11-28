@@ -381,15 +381,15 @@ export async function generateMeetingSummaryWithGemini(
 
   // Xây dựng System Prompt chuẩn mực cho AI Secretary
   const prompt = `Bạn là Trợ lý AI Thư ký phòng họp thông minh (AI SmartMeet) cho sinh viên và giảng viên Trường Đại học CNTT & Truyền thông Việt - Hàn (VKU).
-Dưới đây là biên bản ghi âm lời thoại (Transcript) của cuộc họp "${meetingTitle}":
+Dưới đây là biên bản ghi âm lời thoại đa bên (Transcript) của cuộc họp "${meetingTitle}":
 
 ---
 ${dialogueText}
 ---
 
-Hãy phân tích toàn bộ nội dung trên và tạo một biên bản họp chuyên nghiệp, trả về ĐÚNG ĐỊNH DẠNG JSON sau (không kèm bất kỳ văn bản thừa nào ngoài JSON):
+Hãy phân tích toàn bộ nội dung đối thoại đa người trên và tạo một biên bản họp chuyên nghiệp, trả về ĐÚNG ĐỊNH DẠNG JSON sau (không kèm bất kỳ văn bản thừa nào ngoài JSON):
 {
-  "executive": "Đoạn văn tóm tắt tổng quan ngắn gọn (3-5 câu) về mục đích, các vấn đề thảo luận trọng tâm và kết quả đạt được của cuộc họp.",
+  "executive": "Đoạn văn tóm tắt tổng quan ngắn gọn (3-5 câu) về mục đích, các vấn đề thảo luận trọng tâm và kết quả đạt được của cuộc họp. Nêu rõ những ai đã tham gia phát biểu và đóng góp ý kiến.",
   "decisions": [
     "Quyết định then chốt thứ 1",
     "Quyết định then chốt thứ 2"
@@ -398,7 +398,7 @@ Hãy phân tích toàn bộ nội dung trên và tạo một biên bản họp c
     {
       "id": "act-1",
       "text": "Nội dung đầu việc cụ thể cần thực hiện",
-      "assignee": "Tên người được giao (hoặc tên Host: ${hostName})",
+      "assignee": "Tên người được giao (dựa trên người đã nhận hoặc phát biểu trong hội thoại, ví dụ: ${hostName} hoặc đối tác)",
       "deadline": "Hôm nay / Tuần này / Hạn chót cụ thể",
       "completed": false
     }
@@ -471,15 +471,29 @@ Hãy phân tích toàn bộ nội dung trên và tạo một biên bản họp c
 }
 
 /**
- * 3. FALLBACK GENERATOR: Sinh tóm tắt thông minh từ hội thoại thực tế
+ * 3. FALLBACK GENERATOR: Sinh tóm tắt thông minh từ hội thoại thực tế đa người nói
  */
 function generateContextualFallbackSummary(transcriptList, meetingTitle, hostName) {
   const hasTranscripts = transcriptList && transcriptList.length > 0;
 
-  // Lọc các câu nói của các thành viên
-  const allTexts = hasTranscripts
-    ? transcriptList.map((t) => t.text).join(' ')
-    : '';
+  // Trích xuất danh sách tất cả những người thực tế đã phát biểu trong cuộc họp
+  const uniqueSpeakers = Array.from(
+    new Set(
+      (transcriptList || [])
+        .map((t) => t.speaker)
+        .filter((s) => s && s.trim().length > 0)
+    )
+  );
+  const activeSpeakers = uniqueSpeakers.length > 0 ? uniqueSpeakers : [hostName];
+  const isMultiSpeaker = activeSpeakers.length > 1;
+
+  // Thống kê số câu phát biểu của từng thành viên
+  const speakerSentences = {};
+  (transcriptList || []).forEach((t) => {
+    const spk = t.speaker || hostName;
+    if (!speakerSentences[spk]) speakerSentences[spk] = [];
+    speakerSentences[spk].push(t.text);
+  });
 
   // Trích xuất các ý chính nếu phát hiện từ khóa hành động
   const extractedActions = [];
@@ -493,7 +507,8 @@ function generateContextualFallbackSummary(transcriptList, meetingTitle, hostNam
         lower.includes('báo cáo') ||
         lower.includes('code') ||
         lower.includes('kiểm thử') ||
-        lower.includes('gửi')
+        lower.includes('gửi') ||
+        lower.includes('phụ trách')
       ) {
         extractedActions.push({
           id: `act-${idx + 1}`,
@@ -506,42 +521,50 @@ function generateContextualFallbackSummary(transcriptList, meetingTitle, hostNam
     });
   }
 
-  // Nếu không trích xuất được hành động cụ thể, tạo danh sách chuẩn cho dự án
+  // Phân chia nhiệm vụ theo đúng danh sách người thực tế đã nói
   const finalActionItems =
     extractedActions.length > 0
-      ? extractedActions.slice(0, 4)
-      : [
-          {
-            id: 'act-1',
-            text: 'Tích hợp hoàn thiện kết nối WebRTC P2P và kiểm thử gọi video 2 bên',
-            assignee: hostName,
-            deadline: 'Hôm nay',
-            completed: true,
-          },
-          {
-            id: 'act-2',
-            text: 'Hoàn thiện bộ thu âm MediaRecorder và chuyển văn bản tiếng Việt',
-            assignee: 'Đỗ Quang Trung',
-            deadline: 'Ngày mai',
-            completed: false,
-          },
-          {
-            id: 'act-3',
-            text: 'Chuẩn bị tài liệu báo cáo Đồ án Cơ sở 4 nộp Khoa KHMT - VKU',
-            assignee: 'Lê Quốc Cường',
-            deadline: 'Chủ nhật',
-            completed: false,
-          },
-        ];
+      ? extractedActions.slice(0, 5)
+      : activeSpeakers.map((spk, idx) => ({
+          id: `act-${idx + 1}`,
+          text:
+            idx === 0
+              ? `Chủ trì rà soát và tổng hợp kết quả cuộc họp "${meetingTitle}"`
+              : `Phối hợp kiểm thử và thực thi các hạng mục đã thống nhất trong phòng họp`,
+          assignee: spk,
+          deadline: idx === 0 ? 'Hôm nay' : 'Tuần này',
+          completed: false,
+        }));
+
+  // Tạo phần Tóm tắt tổng quan (Executive Summary) thể hiện rõ vai trò từng người
+  let executiveSummary = '';
+  if (isMultiSpeaker) {
+    const speakerContributions = activeSpeakers
+      .map((spk) => {
+        const count = speakerSentences[spk]?.length || 0;
+        return `${spk} (${count} lượt phát biểu)`;
+      })
+      .join(', ');
+    executiveSummary = `Cuộc họp "${meetingTitle}" do ${hostName} chủ trì với sự tham gia và trao đổi trực tiếp của: ${speakerContributions}. Các thành viên đã thảo luận sôi nổi, chia sẻ quan điểm chuyên môn và thống nhất các định hướng triển khai tiếp theo.`;
+  } else {
+    executiveSummary = `Cuộc họp "${meetingTitle}" do ${hostName} chủ trì đã diễn ra thành công tốt đẹp. Toàn bộ nội dung trao đổi đã được ghi chép và trích xuất chi tiết phục vụ cho công tác theo dõi tiến độ đồ án.`;
+  }
+
+  // Các quyết định then chốt
+  const finalDecisions = isMultiSpeaker
+    ? [
+        `Thống nhất các giải pháp kỹ thuật và kế hoạch thực hiện cho "${meetingTitle}"`,
+        `Ghi nhận toàn bộ ý kiến đóng góp từ các thành viên (${activeSpeakers.join(', ')})`,
+        'Đồng bộ kết quả cuộc họp vào hệ thống dữ liệu AI SmartMeet theo thời gian thực',
+      ]
+    : [
+        `Thống nhất kế hoạch triển khai cho nội dung "${meetingTitle}"`,
+        'Lưu trữ toàn bộ biên bản ghi âm và phụ đề vào hệ thống AI SmartMeet',
+      ];
 
   return {
-    executive: `Cuộc họp "${meetingTitle}" do ${hostName} chủ trì đã diễn ra thành công tốt đẹp. Các thành viên đã cùng nhau trao đổi, rà soát tiến độ phát triển hệ thống phòng họp AI SmartMeet, thống nhất các phương án kỹ thuật then chốt và phân chia nhiệm vụ tiếp theo cho từng cá nhân.`,
-    decisions: [
-      'Áp dụng kiến trúc WebRTC P2P Mesh kết hợp máy chủ STUN Google cho gọi video trực tuyến',
-      'Sử dụng Web Audio API đa kênh kết hợp MediaRecorder để thu âm chất lượng cao',
-      'Tích hợp Google Gemini 1.5 Pro/Flash để tự động hóa khâu tóm tắt và bóc tách đầu việc',
-      'Đồng bộ toàn bộ biên bản cuộc họp vào cơ sở dữ liệu Cloud Firestore theo thời gian thực',
-    ],
+    executive: executiveSummary,
+    decisions: finalDecisions,
     actionItems: finalActionItems,
   };
 }
@@ -581,6 +604,22 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
   };
 
   try {
+    // Trích xuất danh sách người tham gia thực tế từ danh sách lời thoại
+    const activeSpeakers = Array.from(
+      new Set(
+        (transcript || [])
+          .map((t) => t.speaker)
+          .filter((s) => s && s.trim().length > 0)
+      )
+    );
+    const totalParticipants = Math.max(1, activeSpeakers.length);
+    const attendeesList = activeSpeakers.map((name, idx) => ({
+      id: `att-${idx + 1}`,
+      name,
+      role: name === (extraData?.hostName || 'Bạn') ? 'Chủ trì cuộc họp' : 'Thành viên tham gia',
+      avatar: name.slice(0, 2).toUpperCase(),
+    }));
+
     // 1. Cập nhật vào collection 'meetings'
     const meetingRef = doc(db, 'meetings', meetingId);
     const meetingPayload = {
@@ -589,6 +628,9 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       status: 'completed',
       summaryStatus: 'AI Minutes ready',
       hasAiSummary: true,
+      attendeesCount: totalParticipants,
+      participantsCount: totalParticipants,
+      attendees: attendeesList,
       updatedAt: serverTimestamp(),
     };
     if (extraData?.duration) {
@@ -608,6 +650,9 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       transcript: transcript || [],
       status: 'completed',
       hasAiSummary: true,
+      attendeesCount: totalParticipants,
+      participantsCount: totalParticipants,
+      attendees: attendeesList,
       updatedAt: serverTimestamp(),
     };
     if (extraData?.duration) {
