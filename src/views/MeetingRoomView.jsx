@@ -35,7 +35,6 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
     isRecording,
     formattedTime,
     showCaptions,
-    currentCaption,
     liveCaption,
     liveTranscript,
     activeSidePanel,
@@ -84,23 +83,26 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
   return (
     <div className="h-screen w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden font-sans select-none relative">
       {/* ================= TOP BAR ================= */}
-      <header className="h-16 px-6 bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between z-20 flex-shrink-0">
+      <header className="h-16 px-4 md:px-6 bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between gap-3 z-20 flex-shrink-0">
         {/* Left: Room Title, Room ID & P2P Badge */}
-        <div className="flex items-center gap-3.5">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-blue-800/90 text-white flex items-center justify-center font-bold shadow-md shadow-blue-800/30">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-blue-800/90 text-white flex items-center justify-center font-bold shadow-md shadow-blue-800/30 flex-shrink-0">
               <Sparkles className="w-4 h-4 text-amber-300" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold text-white tracking-tight leading-tight">
+            <div className="min-w-0">
+              <h1
+                title={roomTitle}
+                className="text-sm font-bold text-white tracking-tight leading-tight whitespace-nowrap truncate max-w-[160px] sm:max-w-[240px] lg:max-w-[320px]"
+              >
                 {roomTitle}
               </h1>
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400 whitespace-nowrap">
                 <span className="font-mono text-slate-300">{roomId}</span>
                 <button
                   onClick={copyRoomId}
                   title="Sao chép mã phòng"
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   {copiedId ? (
                     <Check className="w-3 h-3 text-emerald-400" />
@@ -112,41 +114,41 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
             </div>
           </div>
 
-          <span className="text-slate-700">|</span>
+          <span className="text-slate-700 hidden lg:inline">|</span>
 
           {/* P2P Network Indicator */}
           <button
             onClick={() => toggleSidePanel('p2p')}
-            className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-medium hover:bg-emerald-900/50 transition-colors"
+            className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-medium hover:bg-emerald-900/50 transition-colors whitespace-nowrap cursor-pointer"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
             <span>{networkInfo.protocol}</span>
             <span className="text-emerald-500/80 text-[10px]">({networkInfo.latency})</span>
           </button>
         </div>
 
         {/* Center: AI Recording Timer */}
-        <div className="flex items-center gap-2.5 bg-slate-800/80 border border-slate-700/60 px-4 py-1.5 rounded-full text-xs font-medium shadow-inner">
-          <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
+        <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/60 px-3.5 py-1.5 rounded-full text-xs font-medium shadow-inner whitespace-nowrap flex-shrink-0">
+          <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping flex-shrink-0" />
           <span className="text-rose-400 font-bold tracking-wider">REC</span>
           <span className="text-slate-300 font-mono font-semibold">{formattedTime}</span>
-          <span className="text-slate-500">•</span>
-          <span className="text-amber-300 flex items-center gap-1 font-semibold text-[11px]">
+          <span className="text-slate-500 hidden sm:inline">•</span>
+          <span className="text-amber-300 hidden sm:flex items-center gap-1 font-semibold text-[11px]">
             <Bot className="w-3.5 h-3.5" />
-            <span>AI Secretary Active</span>
+            <span>AI Secretary</span>
           </span>
         </div>
 
         {/* Right: Security & Participants count */}
-        <div className="flex items-center gap-3">
-          <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-400">
+        <div className="flex items-center gap-2.5 flex-shrink-0">
+          <div className="hidden xl:flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <span>DTLS / SRTP E2EE</span>
           </div>
 
           <button
             onClick={() => toggleSidePanel('participants')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Users className="w-3.5 h-3.5 text-blue-400" />
             <span>{participants.length} người</span>
@@ -311,45 +313,17 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                 </div>
               </div>
             </div>
-
-            {/* ================= TILE 4: CỐ VẤN / BAN HƯỚNG DẪN VKU ================= */}
-            <div className="relative rounded-3xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl">
-              <div className="flex flex-col items-center justify-center gap-3">
-                <div className="w-20 h-20 rounded-full bg-amber-950/80 border border-amber-600/40 text-amber-300 font-extrabold text-2xl flex items-center justify-center shadow-lg">
-                  ML
-                </div>
-                <div className="text-center">
-                  <h4 className="font-bold text-sm text-white">ThS. Mai Lam</h4>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Giảng viên hướng dẫn (Khoa KHMT - VKU)</p>
-                </div>
-              </div>
-
-              {/* Top-Right: VKU Mentor Tag */}
-              <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-full bg-amber-950/70 backdrop-blur-md text-[10px] font-mono text-amber-300 border border-amber-500/30">
-                  VKU Mentor
-                </span>
-              </div>
-
-              {/* Bottom-Left: Name tag */}
-              <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800 text-xs font-semibold text-white shadow-lg">
-                <span>ThS. Mai Lam (Cố vấn)</span>
-                <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
-                  <Mic className="w-3 h-3" />
-                </div>
-              </div>
-            </div>
           </div>
 
-          {/* Real-time Subtitles (Live Captions Overlay do AI nhận dạng) */}
-          {showCaptions && (liveCaption || currentCaption) && (
+          {/* Real-time Subtitles (Live Captions Overlay do AI nhận dạng thật từ Micro) */}
+          {showCaptions && liveCaption && (
             <div className="w-full flex justify-center mt-3 z-10">
               <div className="max-w-2xl px-5 py-2.5 rounded-2xl bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 text-center shadow-2xl animate-fade-in">
                 <p className="text-xs text-slate-200">
                   <span className="font-bold text-amber-300 mr-1.5">
-                    ✨ [{(liveCaption || currentCaption).speaker}]:
+                    ✨ [{liveCaption.speaker}]:
                   </span>
-                  <span>{(liveCaption || currentCaption).text}</span>
+                  <span>{liveCaption.text}</span>
                 </p>
               </div>
             </div>
@@ -426,21 +400,50 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                       </div>
                     </div>
                   ))}
+
+                  {/* Trợ lý AI Secretary luôn đồng hành */}
+                  <div className="flex items-center justify-between p-3 rounded-2xl bg-indigo-950/40 border border-indigo-500/30">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-bold text-xs flex items-center justify-center">
+                        <Bot className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <span>AI SmartMeet Secretary</span>
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono">
+                            BOT
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-indigo-300">Đang ghi chép & Tóm tắt</div>
+                      </div>
+                    </div>
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  </div>
                 </div>
               )}
 
               {/* 2. CHAT MESSAGES */}
               {activeSidePanel === 'chat' && (
                 <div className="space-y-3">
-                  {chatMessages.map((msg) => (
-                    <div key={msg.id} className="p-3 rounded-2xl bg-slate-800/70 border border-slate-700/50">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-                        <span className="font-bold text-blue-300">{msg.sender}</span>
-                        <span>{msg.time}</span>
-                      </div>
-                      <p className="text-xs text-slate-200 leading-relaxed">{msg.text}</p>
+                  {chatMessages.length === 0 ? (
+                    <div className="text-center py-10 px-4 text-slate-500">
+                      <MessageSquare className="w-8 h-8 mx-auto mb-2 opacity-30 text-slate-400" />
+                      <p className="text-xs font-medium text-slate-400">Chưa có tin nhắn nào</p>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Gửi tin nhắn đầu tiên để bắt đầu trò chuyện trong phòng họp.
+                      </p>
                     </div>
-                  ))}
+                  ) : (
+                    chatMessages.map((msg) => (
+                      <div key={msg.id} className="p-3 rounded-2xl bg-slate-800/70 border border-slate-700/50">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                          <span className="font-bold text-blue-300">{msg.sender}</span>
+                          <span>{msg.time}</span>
+                        </div>
+                        <p className="text-xs text-slate-200 leading-relaxed">{msg.text}</p>
+                      </div>
+                    ))
+                  )}
                 </div>
               )}
 
