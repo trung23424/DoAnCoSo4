@@ -21,6 +21,7 @@ import {
   Bot,
   Layers,
   Volume2,
+  Link as LinkIcon,
 } from 'lucide-react';
 
 export default function MeetingRoomView({ onMeetingFinished, roomConfig, currentUser }) {
@@ -60,6 +61,7 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
   } = useMeetingRoomController({ onMeetingFinished, roomConfig, currentUser });
 
   const [copiedId, setCopiedId] = React.useState(false);
+  const [copiedLink, setCopiedLink] = React.useState(false);
 
   // Đồng bộ luồng video vào thẻ HTML Video
   React.useEffect(() => {
@@ -78,6 +80,13 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
     navigator.clipboard?.writeText(roomId);
     setCopiedId(true);
     setTimeout(() => setCopiedId(false), 2000);
+  };
+
+  const copyInviteLink = () => {
+    const inviteUrl = `${window.location.origin}/?join=${roomId}`;
+    navigator.clipboard?.writeText(inviteUrl);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
   };
 
   return (
@@ -160,6 +169,59 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
       <div className="flex-1 flex overflow-hidden relative">
         {/* VIDEO GRID AREA */}
         <main className="flex-1 p-4 md:p-6 flex flex-col justify-between overflow-hidden relative">
+          {/* Floating Invite Banner khi chưa có đối tác tham gia */}
+          {!isPeerConnected && (
+            <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 max-w-[95%] animate-fade-in pointer-events-auto">
+              <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 px-4 py-2 rounded-2xl bg-slate-900/85 backdrop-blur-xl border border-slate-700/70 shadow-2xl shadow-black/50 text-xs">
+                {/* Radar pulse dot & Status */}
+                <div className="flex items-center gap-2 text-slate-300">
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500"></span>
+                  </span>
+                  <span className="font-medium text-slate-200">Đang chờ thành viên khác tham gia...</span>
+                </div>
+
+                <span className="hidden sm:inline text-slate-700">|</span>
+
+                {/* Room Code Badge */}
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-700/60 font-mono text-[11px] text-blue-300">
+                  <span>Mã: <strong className="text-white font-semibold">{roomId}</strong></span>
+                  <button
+                    onClick={copyRoomId}
+                    title="Sao chép mã phòng"
+                    className="p-0.5 hover:text-white transition-colors cursor-pointer"
+                  >
+                    {copiedId ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+                </div>
+
+                {/* Copy Invite Link Button */}
+                <button
+                  onClick={copyInviteLink}
+                  className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 hover:text-blue-100 border border-blue-500/30 transition-all font-medium text-[11px] cursor-pointer active:scale-95 shadow-sm"
+                  title="Sao chép đường dẫn mời tham gia phòng"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-300 font-semibold">Đã sao chép link!</span>
+                    </>
+                  ) : (
+                    <>
+                      <LinkIcon className="w-3.5 h-3.5 text-blue-400" />
+                      <span>Sao chép link mời</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Grid Layout 2x2 WebRTC Video Call */}
           <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-4 h-full max-h-[calc(100vh-160px)]">
             {/* ================= TILE 1: BẢN THÂN (LOCAL USER) ================= */}
@@ -209,67 +271,34 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
               </div>
             </div>
 
-            {/* ================= TILE 2: THÀNH VIÊN P2P (REMOTE PEER) ================= */}
-            <div className={`relative rounded-3xl bg-slate-900 border overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl ${
-              isPeerConnected ? 'border-emerald-500/60 ring-2 ring-emerald-500/20' : 'border-slate-800'
-            }`}>
-              {isPeerConnected ? (
-                <>
-                  <video
-                    ref={remoteVideoRef}
-                    autoPlay
-                    playsInline
-                    className="w-full h-full object-cover"
-                  />
-                  {/* Top-Right: P2P Connected Badge */}
-                  <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-950/80 backdrop-blur-md text-[10px] font-mono text-emerald-300 border border-emerald-500/40">
-                      P2P Connected · 14ms
-                    </span>
-                    <div className="p-1 rounded-full bg-slate-950/70 backdrop-blur-md text-emerald-400">
-                      <Activity className="w-3.5 h-3.5" />
-                    </div>
-                  </div>
-
-                  {/* Bottom-Left: Name tag */}
-                  <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800/80 text-xs font-semibold text-white shadow-lg">
-                    <span>Thành viên P2P (Đối tác)</span>
-                    <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
-                      <Mic className="w-3 h-3" />
-                    </div>
-                  </div>
-                </>
-              ) : (
-                /* Waiting State / Radar Animation */
-                <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-800/60 to-slate-900 flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
-                  <div className="relative mb-3">
-                    <div className="w-16 h-16 rounded-full bg-blue-600/10 border border-blue-500/30 flex items-center justify-center animate-pulse">
-                      <Radio className="w-7 h-7 text-blue-400" />
-                    </div>
-                    <span className="absolute top-0 right-0 flex h-3 w-3">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500"></span>
-                    </span>
-                  </div>
-
-                  <h3 className="text-white font-bold text-sm tracking-tight">Đang chờ đối tác tham gia...</h3>
-                  <p className="text-slate-400 text-xs mt-1 max-w-xs leading-relaxed">
-                    Mở một tab khác hoặc gửi mã phòng cho thành viên nhóm để kết nối Video Call P2P qua Firestore
-                  </p>
-
-                  <div className="mt-3.5 flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border border-slate-700/80 text-xs font-mono text-blue-300 shadow-inner">
-                    <span>Mã: {roomId}</span>
-                    <button
-                      onClick={copyRoomId}
-                      className="p-1 hover:text-white transition-colors"
-                      title="Sao chép mã phòng"
-                    >
-                      {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    </button>
+            {/* ================= TILE 2: THÀNH VIÊN P2P (REMOTE PEER - CHỈ HIỆN KHI ĐÃ KẾT NỐI) ================= */}
+            {isPeerConnected && (
+              <div className="relative rounded-3xl bg-slate-900 border border-emerald-500/60 ring-2 ring-emerald-500/20 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl">
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  className="w-full h-full object-cover"
+                />
+                {/* Top-Right: P2P Connected Badge */}
+                <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-950/80 backdrop-blur-md text-[10px] font-mono text-emerald-300 border border-emerald-500/40">
+                    P2P Connected · 14ms
+                  </span>
+                  <div className="p-1 rounded-full bg-slate-950/70 backdrop-blur-md text-emerald-400">
+                    <Activity className="w-3.5 h-3.5" />
                   </div>
                 </div>
-              )}
-            </div>
+
+                {/* Bottom-Left: Name tag */}
+                <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800/80 text-xs font-semibold text-white shadow-lg">
+                  <span>Thành viên P2P (Đối tác)</span>
+                  <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
+                    <Mic className="w-3 h-3" />
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* ================= TILE 3: TRỢ LÝ AI SMARTMEET (AI SECRETARY) ================= */}
             <div className="relative rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/30 to-slate-900 border border-indigo-500/30 overflow-hidden flex items-center justify-center shadow-xl">
