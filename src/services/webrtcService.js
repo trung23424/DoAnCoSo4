@@ -64,12 +64,40 @@ async function clearSubcollection(colRef) {
 }
 
 /**
- * 1. Khởi tạo MediaStream từ Camera & Micro thật của máy người dùng
- * @param {Object} options - { video: boolean, audio: boolean, onLog: Function }
+ * Helper giới hạn thời gian chờ Promise để tránh treo vĩnh viễn khi driver Camera/Mic bị kẹt
+ */
+function withTimeout(promise, ms, timeoutMessage) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(timeoutMessage);
+      err.name = 'TimeoutError';
+      reject(err);
+    }, ms);
+
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/**
+ * 1. Khởi tạo MediaStream từ Camera & Micro thật của máy người dùng (có timeout & fallback an toàn)
+ * @param {Object} options - { video: boolean, audio: boolean, onLog: Function, onStageChange: Function, allowReceiveOnly: boolean }
  * @returns {Promise<MediaStream>}
  */
-export async function getLocalMediaStream(options = { video: true, audio: true, onLog: null }) {
+export async function getLocalMediaStream(
+  options = { video: true, audio: true, onLog: null, onStageChange: null, allowReceiveOnly: true }
+) {
   const log = options.onLog || (() => {});
+  const setStage = options.onStageChange || (() => {});
+  const allowReceiveOnly = options.allowReceiveOnly !== false;
 
   if (typeof window !== 'undefined' && !window.isSecureContext) {
     throw new Error(
@@ -81,37 +109,73 @@ export async function getLocalMediaStream(options = { video: true, audio: true, 
     throw new Error('Trình duyệt của bạn không hỗ trợ WebRTC getUserMedia.');
   }
 
+  // Ghi nhận trạng thái quyền hiện tại nếu trình duyệt hỗ trợ Permissions API
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: options.video
-        ? {
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            facingMode: 'user',
-          }
-        : false,
-      audio: options.audio
-        ? {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          }
-        : false,
-    });
+    if (navigator.permissions?.query) {
+      const [camPerm, micPerm] = await Promise.all([
+        navigator.permissions.query({ name: 'camera' }).catch(() => null),
+        navigator.permissions.query({ name: 'microphone' }).catch(() => null),
+      ]);
+      if (camPerm || micPerm) {
+        log(`Trạng thái quyền: camera=${camPerm?.state || 'unknown'}, mic=${micPerm?.state || 'unknown'}`);
+      }
+    }
+  } catch (e) {}
+
+  let promptHintTimer = null;
+  if (options.video || options.audio) {
+    promptHintTimer = setTimeout(() => {
+      setStage('Hãy bấm "Cho phép" Camera/Micro trên trình duyệt (đang kiểm tra thiết bị)...');
+    }, 2500);
+  }
+
+  try {
+    const stream = await withTimeout(
+      navigator.mediaDevices.getUserMedia({
+        video: options.video
+          ? {
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              facingMode: 'user',
+            }
+          : false,
+        audio: options.audio
+          ? {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            }
+          : false,
+      }),
+      7000,
+      'Quá thời gian mở Camera & Micro (có thể Camera đang bị tab/ứng dụng khác chiếm dụng hoặc chưa bấm Cho phép).'
+    );
+    if (promptHintTimer) clearTimeout(promptHintTimer);
     log(`Đã mở MediaStream (${stream.getVideoTracks().length} video, ${stream.getAudioTracks().length} audio)`);
     return stream;
   } catch (err) {
+    if (promptHintTimer) clearTimeout(promptHintTimer);
     log(`Lỗi getUserMedia(${err?.name}): ${err?.message}`);
     console.warn('Không thể truy cập camera/micro với cấu hình đầy đủ, thử fallback:', err);
 
-    // Dự phòng trường hợp máy không có camera hoặc camera đang bị app khác chiếm dụng
+    // Dự phòng 1: Camera bị tab khác chiếm (rất hay gặp khi mở 2 tab cùng máy) -> thử chỉ mở Micro
     if (options.video && options.audio) {
       try {
-        const audioOnly = await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
+        setStage('Camera đang bận hoặc bị chặn, đang thử kết nối chỉ với Micro...');
+        const audioOnly = await withTimeout(
+          navigator.mediaDevices.getUserMedia({ video: false, audio: true }),
+          5000,
+          'Quá thời gian mở Micro.'
+        );
         log('Fallback thành công sang chế độ chỉ có Micro (Audio-only)');
         return audioOnly;
       } catch (audioErr) {
         log(`Fallback audio-only thất bại (${audioErr?.name}): ${audioErr?.message}`);
+        if (allowReceiveOnly) {
+          log('Fallback sang chế độ chỉ xem/nghe (Receive-only) để vẫn vào được phòng họp');
+          setStage('Không mở được Cam/Mic, đang vào phòng ở chế độ chỉ xem/nghe...');
+          return new MediaStream();
+        }
         if (audioErr?.name === 'NotAllowedError' || audioErr?.name === 'PermissionDeniedError') {
           throw new Error('Bạn đã từ chối quyền Camera/Micro. Hãy cấp quyền trên thanh địa chỉ trình duyệt rồi thử lại.');
         }
@@ -120,6 +184,12 @@ export async function getLocalMediaStream(options = { video: true, audio: true, 
         }
         throw new Error(`Không thể mở Camera hoặc Micro (${audioErr?.name || audioErr?.message}).`);
       }
+    }
+
+    if (allowReceiveOnly) {
+      log('Fallback sang chế độ chỉ xem/nghe (Receive-only)');
+      setStage('Không mở được thiết bị thu, đang vào phòng ở chế độ chỉ xem/nghe...');
+      return new MediaStream();
     }
 
     if (err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError') {
@@ -413,11 +483,25 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
     log(`[Host] Không thể tạo DataChannel: ${dcErr?.message}`);
   }
 
-  // Đẩy các Track của Local Stream vào PeerConnection
+  // Đẩy các Track của Local Stream vào PeerConnection (hoặc mở transceiver nhận nếu không có cam/mic)
   if (localStream) {
     localStream.getTracks().forEach((track) => {
       pc.addTrack(track, localStream);
     });
+  }
+  const hasLocalAudio = localStream && localStream.getAudioTracks().length > 0;
+  const hasLocalVideo = localStream && localStream.getVideoTracks().length > 0;
+  if (!hasLocalAudio && pc.addTransceiver) {
+    try {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      log('[Host] Đã mở kênh nhận Audio (recvonly)');
+    } catch (e) {}
+  }
+  if (!hasLocalVideo && pc.addTransceiver) {
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      log('[Host] Đã mở kênh nhận Video (recvonly)');
+    } catch (e) {}
   }
 
   const recordCandidateType = attachCommonPeerEvents(pc, remoteStream, 'Host', callbacks);

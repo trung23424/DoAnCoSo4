@@ -67,6 +67,8 @@ export default function useMeetingRoomController({
     setConnectionError(null);
     setConnectionStage('Đang thử kết nối lại...');
     setIsPeerConnected(false);
+    setIsMicOn(roomConfig?.initialMic !== undefined ? roomConfig.initialMic : true);
+    setIsCamOn(roomConfig?.initialCam !== undefined ? roomConfig.initialCam : true);
     setRetryNonce((n) => n + 1);
   };
 
@@ -131,9 +133,15 @@ export default function useMeetingRoomController({
     return () => clearInterval(timer);
   }, []);
 
-  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (Live STT qua Web Speech API từ Micro thật)
+  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (chỉ bật SAU KHI đã mở MediaStream để không xung đột xin quyền Mic)
   useEffect(() => {
-    if (showCaptions && isMicOn) {
+    const mediaReady =
+      connectionStatus !== 'idle' &&
+      connectionStatus !== 'requesting-media' &&
+      localStream &&
+      localStream.getAudioTracks().length > 0;
+
+    if (showCaptions && isMicOn && mediaReady) {
       const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
       liveSpeechRecognizer.start({
         speaker: speakerName,
@@ -188,7 +196,7 @@ export default function useMeetingRoomController({
       liveSpeechRecognizer.stop();
       if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
     };
-  }, [showCaptions, isMicOn, currentUser]);
+  }, [showCaptions, isMicOn, currentUser, connectionStatus, localStream]);
 
   // Khởi tạo luồng WebRTC P2P thật khi vào phòng
   useEffect(() => {
@@ -208,11 +216,17 @@ export default function useMeetingRoomController({
           }, origin=${window.location.origin}, secureContext=${window.isSecureContext}`
         );
 
-        // 1. Lấy luồng Media thật từ Camera và Micro
+        // 1. Lấy luồng Media thật từ Camera và Micro (có timeout & fallback Audio-only / Receive-only)
+        const wantCam = roomConfig?.initialCam !== undefined ? roomConfig.initialCam : true;
+        const wantMic = roomConfig?.initialMic !== undefined ? roomConfig.initialMic : true;
         const stream = await getLocalMediaStream({
-          video: isCamOn,
-          audio: isMicOn,
+          video: wantCam,
+          audio: wantMic,
+          allowReceiveOnly: true,
           onLog: appendDebugLog,
+          onStageChange: (stageText) => {
+            if (isMounted) setConnectionStage(stageText);
+          },
         });
 
         if (!isMounted) {
@@ -220,11 +234,16 @@ export default function useMeetingRoomController({
           return;
         }
 
+        const hasVideoTrack = stream.getVideoTracks().length > 0;
+        const hasAudioTrack = stream.getAudioTracks().length > 0;
+        if (!hasVideoTrack) setIsCamOn(false);
+        if (!hasAudioTrack) setIsMicOn(false);
+
         localStreamRef.current = stream;
         setLocalStream(stream);
 
         // Gắn vào thẻ video của chính mình
-        if (userVideoRef.current) {
+        if (userVideoRef.current && hasVideoTrack) {
           userVideoRef.current.srcObject = stream;
         }
 
