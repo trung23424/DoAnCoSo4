@@ -22,6 +22,10 @@ import {
   Layers,
   Volume2,
   Link as LinkIcon,
+  AlertTriangle,
+  RefreshCw,
+  Terminal,
+  ArrowLeft,
 } from 'lucide-react';
 
 /**
@@ -126,7 +130,7 @@ function LiveAudioVisualizer({ localStream, isMicOn, className = '' }) {
   );
 }
 
-export default function MeetingRoomView({ onMeetingFinished, roomConfig, currentUser }) {
+export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomConfig, currentUser }) {
   const {
     roomTitle,
     roomId,
@@ -151,6 +155,11 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
     localStream,
     remoteStream,
     connectionStatus,
+    connectionStage,
+    connectionError,
+    iceConnectionState,
+    candidateTypes,
+    debugLogs,
     isPeerConnected,
     toggleMic,
     toggleCam,
@@ -160,11 +169,29 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
     toggleSidePanel,
     handleSendMessage,
     handleEndMeeting,
+    retryConnection,
+    buildDebugReport,
   } = useMeetingRoomController({ onMeetingFinished, roomConfig, currentUser });
 
   const [copiedId, setCopiedId] = React.useState(false);
   const [copiedLink, setCopiedLink] = React.useState(false);
+  const [copiedDebug, setCopiedDebug] = React.useState(false);
   const [isSecretaryExpanded, setIsSecretaryExpanded] = React.useState(false);
+
+  const copyDebugReport = async () => {
+    const report = buildDebugReport();
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(report);
+      } else {
+        window.prompt('Sao chép đoạn Log chẩn đoán bên dưới:', report);
+      }
+      setCopiedDebug(true);
+      setTimeout(() => setCopiedDebug(false), 2500);
+    } catch (e) {
+      window.prompt('Sao chép đoạn Log chẩn đoán bên dưới:', report);
+    }
+  };
 
   // Đồng bộ luồng video vào thẻ HTML Video
   React.useEffect(() => {
@@ -272,56 +299,105 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
       <div className="flex-1 flex overflow-hidden relative">
         {/* VIDEO GRID AREA */}
         <main className="flex-1 p-4 md:p-6 flex flex-col justify-between overflow-hidden relative">
-          {/* Floating Invite Banner khi chưa có đối tác tham gia */}
+          {/* Floating Status / Error / Invite Banner khi chưa có đối tác tham gia */}
           {!isPeerConnected && (
             <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 max-w-[95%] animate-fade-in pointer-events-auto">
-              <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 px-4 py-2 rounded-2xl bg-slate-900/85 backdrop-blur-xl border border-slate-700/70 shadow-2xl shadow-black/50 text-xs">
-                {/* Radar pulse dot & Status */}
-                <div className="flex items-center gap-2 text-slate-300">
-                  <span className="relative flex h-2.5 w-2.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500"></span>
-                  </span>
-                  <span className="font-medium text-slate-200">Đang chờ thành viên khác tham gia...</span>
+              {connectionError || connectionStatus === 'failed' ? (
+                <div className="max-w-xl px-4 py-3 rounded-2xl bg-rose-950/95 backdrop-blur-xl border border-rose-500/50 shadow-2xl shadow-black/60 text-xs space-y-2.5">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-bold text-rose-200">{connectionStage || 'Kết nối phòng họp thất bại'}</p>
+                      <p className="text-[11px] text-rose-300/90 leading-relaxed">
+                        {connectionError || 'Không thể thiết lập kết nối P2P. Vui lòng thử lại hoặc sao chép log để kiểm tra.'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      onClick={retryConnection}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-semibold text-[11px] transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Thử kết nối lại</span>
+                    </button>
+                    <button
+                      onClick={copyDebugReport}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 text-amber-300 border border-amber-500/40 font-semibold text-[11px] transition-colors cursor-pointer"
+                    >
+                      {copiedDebug ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Terminal className="w-3.5 h-3.5" />}
+                      <span>{copiedDebug ? 'Đã sao chép Log!' : 'Sao chép Log lỗi'}</span>
+                    </button>
+                    {onExitRoom && (
+                      <button
+                        onClick={onExitRoom}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-[11px] font-medium transition-colors cursor-pointer"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Thoát về trang chủ</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+              ) : (
+                <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 px-4 py-2 rounded-2xl bg-slate-900/85 backdrop-blur-xl border border-slate-700/70 shadow-2xl shadow-black/50 text-xs">
+                  {/* Radar pulse dot & Live Stage */}
+                  <div className="flex items-center gap-2 text-slate-300">
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500"></span>
+                    </span>
+                    <span className="font-medium text-slate-200">{connectionStage || 'Đang chờ thành viên khác tham gia...'}</span>
+                  </div>
 
-                <span className="hidden sm:inline text-slate-700">|</span>
+                  <span className="hidden sm:inline text-slate-700">|</span>
 
-                {/* Room Code Badge */}
-                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-700/60 font-mono text-[11px] text-blue-300">
-                  <span>Mã: <strong className="text-white font-semibold">{roomId}</strong></span>
+                  {/* Room Code Badge */}
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-700/60 font-mono text-[11px] text-blue-300">
+                    <span>Mã: <strong className="text-white font-semibold">{roomId}</strong></span>
+                    <button
+                      onClick={copyRoomId}
+                      title="Sao chép mã phòng"
+                      className="p-0.5 hover:text-white transition-colors cursor-pointer"
+                    >
+                      {copiedId ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Copy Invite Link Button */}
                   <button
-                    onClick={copyRoomId}
-                    title="Sao chép mã phòng"
-                    className="p-0.5 hover:text-white transition-colors cursor-pointer"
+                    onClick={copyInviteLink}
+                    className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 hover:text-blue-100 border border-blue-500/30 transition-all font-medium text-[11px] cursor-pointer active:scale-95 shadow-sm"
+                    title="Sao chép đường dẫn mời tham gia phòng"
                   >
-                    {copiedId ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    {copiedLink ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-300 font-semibold">Đã sao chép link!</span>
+                      </>
                     ) : (
-                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                      <>
+                        <LinkIcon className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Sao chép link mời</span>
+                      </>
                     )}
                   </button>
-                </div>
 
-                {/* Copy Invite Link Button */}
-                <button
-                  onClick={copyInviteLink}
-                  className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 hover:text-blue-100 border border-blue-500/30 transition-all font-medium text-[11px] cursor-pointer active:scale-95 shadow-sm"
-                  title="Sao chép đường dẫn mời tham gia phòng"
-                >
-                  {copiedLink ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-emerald-300 font-semibold">Đã sao chép link!</span>
-                    </>
-                  ) : (
-                    <>
-                      <LinkIcon className="w-3.5 h-3.5 text-blue-400" />
-                      <span>Sao chép link mời</span>
-                    </>
-                  )}
-                </button>
-              </div>
+                  {/* Quick Debug Panel Toggle */}
+                  <button
+                    onClick={() => toggleSidePanel('p2p')}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-300 border border-slate-700/70 text-[11px] font-medium cursor-pointer"
+                    title="Xem chẩn đoán kết nối P2P"
+                  >
+                    <Terminal className="w-3 h-3 text-amber-400" />
+                    <span>Log P2P</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -748,9 +824,51 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                       <span className="text-slate-400">Mã hóa luồng:</span>
                       <span className="font-semibold text-emerald-400">{networkInfo.encryption}</span>
                     </div>
-                    <div className="flex justify-between py-1">
+                    <div className="flex justify-between py-1 border-b border-slate-700/50">
                       <span className="text-slate-400">Trạng thái ICE:</span>
                       <span className="text-slate-200">{networkInfo.iceState}</span>
+                    </div>
+                    <div className="flex justify-between py-1">
+                      <span className="text-slate-400">Candidates (H/S/R):</span>
+                      <span className="font-mono text-slate-200">
+                        {candidateTypes.host}/{candidateTypes.srflx}/{candidateTypes.relay}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Chẩn đoán & Nhật ký kết nối (Debug Log) */}
+                  <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-slate-700/70 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <Terminal className="w-3.5 h-3.5" />
+                        <span>Nhật ký chẩn đoán P2P</span>
+                      </span>
+                      <button
+                        onClick={copyDebugReport}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedDebug ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedDebug ? 'Đã chép!' : 'Sao chép Log'}</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-300">
+                      Bước hiện tại: <strong className="text-white">{connectionStage}</strong>
+                    </p>
+                    {connectionError && (
+                      <p className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-500/30 rounded-xl p-2">
+                        {connectionError}
+                      </p>
+                    )}
+                    <div className="max-h-40 overflow-y-auto space-y-1 font-mono text-[10px] text-slate-400 bg-slate-900/80 p-2 rounded-xl border border-slate-800">
+                      {debugLogs.length === 0 ? (
+                        <p className="italic">Chưa có log kết nối...</p>
+                      ) : (
+                        debugLogs.map((log, i) => (
+                          <div key={i} className="leading-snug break-all">
+                            <span className="text-slate-500">[{log.time}]</span> {log.message}
+                          </div>
+                        ))
+                      )}
                     </div>
                   </div>
 

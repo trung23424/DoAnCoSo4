@@ -40,12 +40,35 @@ export default function useMeetingRoomController({
     roomConfig?.title?.trim() || `Phòng họp ${roomId}`
   );
 
-  // Trạng thái kết nối WebRTC P2P
+  // Trạng thái kết nối WebRTC P2P & Chẩn đoán lỗi chi tiết
   const [connectionStatus, setConnectionStatus] = useState('idle'); // idle | requesting-media | connecting | connected | disconnected | failed
+  const [connectionStage, setConnectionStage] = useState('Đang chuẩn bị kết nối phòng họp...');
+  const [connectionError, setConnectionError] = useState(null);
+  const [iceConnectionState, setIceConnectionState] = useState('new');
+  const [candidateTypes, setCandidateTypes] = useState({ host: 0, srflx: 0, relay: 0 });
+  const [debugLogs, setDebugLogs] = useState([]);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [isPeerConnected, setIsPeerConnected] = useState(false);
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [recordedAudioData, setRecordedAudioData] = useState(null);
+
+  const appendDebugLog = (message) => {
+    const time = new Date().toLocaleTimeString('vi-VN', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    setDebugLogs((prev) => [...prev.slice(-49), { time, message }]);
+  };
+
+  const retryConnection = () => {
+    setConnectionError(null);
+    setConnectionStage('Đang thử kết nối lại...');
+    setIsPeerConnected(false);
+    setRetryNonce((n) => n + 1);
+  };
 
   // Bộ đếm thời gian họp (Timer)
   const [seconds, setSeconds] = useState(0);
@@ -170,15 +193,26 @@ export default function useMeetingRoomController({
   // Khởi tạo luồng WebRTC P2P thật khi vào phòng
   useEffect(() => {
     let isMounted = true;
+    let startTimer = null;
 
     async function setupWebRTC() {
       try {
+        setConnectionError(null);
+        setIceConnectionState('new');
+        setCandidateTypes({ host: 0, srflx: 0, relay: 0 });
         setConnectionStatus('requesting-media');
+        setConnectionStage('Đang xin quyền truy cập Camera & Micro...');
+        appendDebugLog(
+          `Bắt đầu phiên phòng=${roomId}, role=${
+            roomConfig?.isHost === false ? 'Guest' : roomConfig?.isHost === true ? 'Host' : 'Auto'
+          }, origin=${window.location.origin}, secureContext=${window.isSecureContext}`
+        );
 
         // 1. Lấy luồng Media thật từ Camera và Micro
         const stream = await getLocalMediaStream({
           video: isCamOn,
           audio: isMicOn,
+          onLog: appendDebugLog,
         });
 
         if (!isMounted) {
@@ -202,20 +236,24 @@ export default function useMeetingRoomController({
               remoteStream: null,
             });
           } catch (e) {
+            appendDebugLog(`Cảnh báo AudioRecorder: ${e?.message || e}`);
             console.warn('[AudioRecorder] Không thể tự động bắt đầu thu âm:', e);
           }
         }
 
         setConnectionStatus('connecting');
+        setConnectionStage('Đang kết nối tín hiệu Firestore...');
 
         // 2. Định nghĩa các callback khi nhận remote stream, thay đổi trạng thái hoặc nhận dữ liệu DataChannel
         const callbacks = {
           onRemoteStream: (rStream) => {
             if (!isMounted) return;
             console.log('[WebRTC P2P] Nhận được remote stream từ đối phương:', rStream);
+            appendDebugLog(`Nhận được luồng video/audio từ đối tác (${rStream.getTracks().length} tracks)`);
             remoteStreamRef.current = rStream;
             setRemoteStream(rStream);
             setIsPeerConnected(true);
+            setConnectionError(null);
 
             if (remoteVideoRef.current) {
               remoteVideoRef.current.srcObject = rStream;
@@ -229,10 +267,53 @@ export default function useMeetingRoomController({
             setConnectionStatus(state);
             if (state === 'connected') {
               setIsPeerConnected(true);
-            } else if (state === 'disconnected' || state === 'failed') {
+              setConnectionError(null);
+              setConnectionStage('Đã kết nối P2P trực tiếp thành công');
+            } else if (state === 'failed') {
               setIsPeerConnected(false);
+              setConnectionStage('Kết nối P2P thất bại (ICE/NAT)');
+              setConnectionError(
+                'Không thể thiết lập đường truyền P2P trực tiếp giữa 2 máy (có thể do 2 mạng khác nhau chặn NAT/Firewall và chưa có máy chủ TURN).'
+              );
+            } else if (state === 'disconnected') {
+              setIsPeerConnected(false);
+              setConnectionStage('Kết nối P2P tạm gián đoạn...');
             }
           },
+          onIceStateChange: (iceState) => {
+            if (!isMounted) return;
+            setIceConnectionState(iceState);
+            if (iceState === 'checking') {
+              setConnectionStage('Đang dò đường truyền P2P (ICE checking)...');
+            } else if (iceState === 'connected' || iceState === 'completed') {
+              setIsPeerConnected(true);
+              setConnectionError(null);
+              setConnectionStage('Đã kết nối P2P thành công');
+            } else if (iceState === 'failed') {
+              setConnectionStatus('failed');
+              setIsPeerConnected(false);
+              setConnectionStage('Kết nối ICE thất bại');
+              setConnectionError(
+                'Kết nối ICE P2P thất bại giữa 2 mạng khác nhau. Hãy bấm "Sao chép Log chẩn đoán" để kiểm tra candidate (host/srflx/relay).'
+              );
+            }
+          },
+          onIceCandidateType: (type) => {
+            if (!isMounted) return;
+            setCandidateTypes((prev) => ({
+              ...prev,
+              [type]: (prev[type] || 0) + 1,
+            }));
+          },
+          onStageChange: (stageText) => {
+            if (!isMounted) return;
+            setConnectionStage(stageText);
+          },
+          onLog: (msg) => {
+            if (!isMounted) return;
+            appendDebugLog(msg);
+          },
+          shouldAbort: () => !isMounted,
           onDataMessage: (data) => {
             if (!isMounted || !data) return;
             handleIncomingP2PData(data);
@@ -245,11 +326,13 @@ export default function useMeetingRoomController({
         // Nếu chưa được set rõ ràng, tự động nhận diện dựa trên việc phòng đã có Offer hay chưa
         if (isHost === undefined) {
           const check = await checkCallExists(roomId);
+          if (!isMounted) return;
           if (check.exists && check.data?.offer && !check.data?.answer) {
             isHost = false; // Đã có offer chờ -> Vào vai Callee trả lời
           } else {
             isHost = true; // Chưa có phòng hoặc là phòng mới -> Vào vai Host
           }
+          appendDebugLog(`Tự nhận diện vai trò: ${isHost ? 'Host' : 'Guest'}`);
         }
 
         let session;
@@ -261,21 +344,39 @@ export default function useMeetingRoomController({
           session = await joinCallSession(roomId, stream, callbacks);
         }
 
+        if (!isMounted) {
+          session?.cleanup?.();
+          return;
+        }
+
         pcRef.current = session.pc;
         cleanupRef.current = session.cleanup;
         sendP2PDataRef.current = session.sendMessage;
       } catch (err) {
+        if (err?.message === 'ABORTED' || !isMounted) {
+          return;
+        }
         console.warn('[WebRTC] Lỗi kết nối phòng họp:', err);
+        const errText = err?.message || String(err);
+        appendDebugLog(`LỖI NGHIÊM TRỌNG: ${errText}`);
         if (isMounted) {
           setConnectionStatus('failed');
+          setConnectionStage('Không thể kết nối vào phòng họp');
+          setConnectionError(errText);
         }
       }
     }
 
-    setupWebRTC();
+    // Trì hoãn nhẹ 80ms để tránh React StrictMode gọi mở camera 2 lần liên tiếp gây treo driver
+    startTimer = setTimeout(() => {
+      if (isMounted) {
+        setupWebRTC();
+      }
+    }, 80);
 
     return () => {
       isMounted = false;
+      if (startTimer) clearTimeout(startTimer);
       sendP2PDataRef.current = null;
       meetingRecorder.cleanup();
       if (cleanupRef.current) {
@@ -288,7 +389,7 @@ export default function useMeetingRoomController({
         screenTrackRef.current.stop();
       }
     };
-  }, [roomId]);
+  }, [roomId, retryNonce]);
 
   // Format giây thành mm:ss
   const formattedTime = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(
@@ -571,14 +672,49 @@ export default function useMeetingRoomController({
     return () => unsubscribe();
   }, [roomId]);
 
+  // Tạo bản báo cáo chẩn đoán chi tiết để sao chép gửi khi debug 2 máy ở xa
+  const buildDebugReport = () => {
+    const pc = pcRef.current;
+    const localTracks = localStreamRef.current
+      ? localStreamRef.current.getTracks().map((t) => `${t.kind}:${t.readyState}:${t.enabled}`)
+      : [];
+    const lines = [
+      '=== AI SMARTMEET P2P DIAGNOSTIC REPORT ===',
+      `Time: ${new Date().toISOString()}`,
+      `Room ID: ${roomId}`,
+      `Role: ${roomConfig?.isHost === false ? 'Guest/Callee' : roomConfig?.isHost === true ? 'Host' : 'Auto'}`,
+      `User: ${currentUser?.name || currentUser?.fullName || 'Unknown'} (${currentUser?.email || 'no-email'})`,
+      `Origin: ${typeof window !== 'undefined' ? window.location.href : 'N/A'}`,
+      `SecureContext: ${typeof window !== 'undefined' ? window.isSecureContext : 'N/A'}`,
+      `Browser: ${typeof navigator !== 'undefined' ? navigator.userAgent : 'N/A'}`,
+      `ConnectionStatus: ${connectionStatus}`,
+      `IceConnectionState: ${pc?.iceConnectionState || iceConnectionState}`,
+      `IceGatheringState: ${pc?.iceGatheringState || 'N/A'}`,
+      `SignalingState: ${pc?.signalingState || 'N/A'}`,
+      `CandidateTypes: host=${candidateTypes.host}, srflx=${candidateTypes.srflx}, relay=${candidateTypes.relay}`,
+      `LocalTracks: ${localTracks.length > 0 ? localTracks.join(', ') : 'None'}`,
+      `Stage: ${connectionStage}`,
+      `Error: ${connectionError || 'None'}`,
+      '--- Timeline Logs ---',
+      ...debugLogs.map((l) => `[${l.time}] ${l.message}`),
+    ];
+    if (candidateTypes.relay === 0 && (connectionStatus === 'failed' || iceConnectionState === 'failed' || iceConnectionState === 'checking')) {
+      lines.push('--- Hint ---');
+      lines.push('relay=0: Hiện chưa có TURN server. Nếu 2 máy ở 2 mạng khác nhau (4G/Wifi trường/Symmetric NAT), có thể cần bổ sung TURN server.');
+    }
+    return lines.join('\n');
+  };
+
   // Thông tin mạng P2P hiển thị
   const p2pNetworkInfo = {
     ...meetingRoomData.network,
     iceState:
       connectionStatus === 'connected'
-        ? 'Connected (Direct P2P Peer)'
+        ? `Connected (${iceConnectionState})`
+        : connectionStatus === 'failed'
+        ? `Failed (${iceConnectionState})`
         : connectionStatus === 'connecting'
-        ? 'Establishing WebRTC ICE...'
+        ? `Connecting (${iceConnectionState})`
         : connectionStatus === 'requesting-media'
         ? 'Requesting Media Device...'
         : 'Standby / Waiting Peer',
@@ -644,6 +780,11 @@ export default function useMeetingRoomController({
     localStream,
     remoteStream,
     connectionStatus,
+    connectionStage,
+    connectionError,
+    iceConnectionState,
+    candidateTypes,
+    debugLogs,
     isPeerConnected,
     recordedAudioData,
     toggleMic,
@@ -654,5 +795,7 @@ export default function useMeetingRoomController({
     toggleSidePanel,
     handleSendMessage,
     handleEndMeeting,
+    retryConnection,
+    buildDebugReport,
   };
 }

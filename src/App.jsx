@@ -32,11 +32,41 @@ function App() {
     }
   });
 
+  // Lưu mã phòng từ URL (?join=... hoặc ?room=...) để không bị mất sau khi đăng nhập
+  const pendingJoinRoomRef = React.useRef(() => {
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const joinId = searchParams.get('join') || searchParams.get('room');
+      return joinId && joinId.trim() ? joinId.trim() : null;
+    } catch (e) {
+      return null;
+    }
+  });
+  const initialPendingJoin =
+    typeof pendingJoinRoomRef.current === 'function'
+      ? pendingJoinRoomRef.current()
+      : pendingJoinRoomRef.current;
+
   // Lắng nghe phiên đăng nhập thực tế từ Firebase Authentication (F5 không mất nick)
   useEffect(() => {
+    pendingJoinRoomRef.current = initialPendingJoin;
     const unsubscribe = subscribeAuth((user) => {
       if (user) {
         setCurrentUser(user);
+        const pendingId = pendingJoinRoomRef.current;
+        if (pendingId) {
+          pendingJoinRoomRef.current = null;
+          setActiveRoomConfig({
+            roomId: pendingId,
+            title: `Phòng họp ${pendingId}`,
+            isHost: false,
+            initialMic: true,
+            initialCam: true,
+            autoRecord: true,
+          });
+          setCurrentView('meeting-room');
+          return;
+        }
         // Nếu đang ở màn hình auth thì chuyển vào view đã lưu hoặc home
         setCurrentView((prev) => {
           if (prev === 'auth') {
@@ -69,23 +99,17 @@ function App() {
 
   // Hỗ trợ tham gia cuộc họp trực tiếp từ Link mời (?join=asm-xxxxxx hoặc ?room=asm-xxxxxx)
   useEffect(() => {
-    try {
-      const searchParams = new URLSearchParams(window.location.search);
-      const joinId = searchParams.get('join') || searchParams.get('room');
-      if (joinId && joinId.trim()) {
-        const cleanId = joinId.trim();
-        setActiveRoomConfig({
-          roomId: cleanId,
-          title: `Phòng họp ${cleanId}`,
-          isHost: false,
-          initialMic: true,
-          initialCam: true,
-          autoRecord: true,
-        });
-        setCurrentView('meeting-room');
-      }
-    } catch (e) {
-      console.warn('Lỗi đọc param join link:', e);
+    if (initialPendingJoin && currentUser) {
+      pendingJoinRoomRef.current = null;
+      setActiveRoomConfig({
+        roomId: initialPendingJoin,
+        title: `Phòng họp ${initialPendingJoin}`,
+        isHost: false,
+        initialMic: true,
+        initialCam: true,
+        autoRecord: true,
+      });
+      setCurrentView('meeting-room');
     }
   }, []);
 
@@ -152,10 +176,25 @@ function App() {
     setCurrentView('auth');
   };
 
-  // Đăng nhập thành công -> Cập nhật User và đưa về Home
+  // Đăng nhập thành công -> Cập nhật User và đưa về Home (hoặc vào thẳng phòng nếu có ?join=)
   const handleLoginSuccess = (user) => {
     if (user) {
       setCurrentUser(user);
+    }
+    const pendingId =
+      typeof pendingJoinRoomRef.current === 'string' ? pendingJoinRoomRef.current : null;
+    if (pendingId) {
+      pendingJoinRoomRef.current = null;
+      setActiveRoomConfig({
+        roomId: pendingId,
+        title: `Phòng họp ${pendingId}`,
+        isHost: false,
+        initialMic: true,
+        initialCam: true,
+        autoRecord: true,
+      });
+      setCurrentView('meeting-room');
+      return;
     }
     setCurrentView('home');
   };
@@ -278,6 +317,7 @@ function App() {
       {currentView === 'meeting-room' && (
         <MeetingRoomView
           onMeetingFinished={handleMeetingFinished}
+          onExitRoom={handleBackToDashboard}
           roomConfig={activeRoomConfig}
           currentUser={currentUser}
         />

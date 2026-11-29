@@ -28,6 +28,8 @@ export class LiveSpeechRecognizer {
     this.currentSpeaker = 'Bạn';
     this.onCaptionCallback = null;
     this.onTranscriptUpdateCallback = null;
+    this.restartTimer = null;
+    this.consecutiveErrors = 0;
   }
 
   /**
@@ -48,6 +50,10 @@ export class LiveSpeechRecognizer {
       return false;
     }
 
+    // Dọn phiên cũ nếu đang chạy để tránh chạy chồng
+    this.stop();
+    this.consecutiveErrors = 0;
+
     try {
       const SpeechRecognitionClass =
         window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -67,6 +73,7 @@ export class LiveSpeechRecognizer {
       };
 
       this.recognition.onresult = (event) => {
+        this.consecutiveErrors = 0;
         let interimText = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const result = event.results[i];
@@ -115,14 +122,32 @@ export class LiveSpeechRecognizer {
 
       this.recognition.onerror = (event) => {
         console.warn('[LiveSTT] Lỗi nhận diện:', event.error);
+        const fatalErrors = ['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported'];
+        if (fatalErrors.includes(event.error)) {
+          // Ngừng tự khởi động lại để tránh vòng lặp vô tận gây treo trình duyệt
+          this.isListening = false;
+          return;
+        }
+        if (event.error !== 'no-speech') {
+          this.consecutiveErrors += 1;
+          if (this.consecutiveErrors >= 3) {
+            console.warn('[LiveSTT] Quá nhiều lỗi liên tiếp, tạm dừng nhận diện tự động.');
+            this.isListening = false;
+          }
+        }
       };
 
-      // Tự động khởi động lại nếu bị dừng bất ngờ khi vẫn đang trong phiên họp
+      // Tự động khởi động lại có độ trễ an toàn nếu bị dừng bất ngờ
       this.recognition.onend = () => {
         if (this.isListening) {
-          try {
-            this.recognition.start();
-          } catch (e) {}
+          if (this.restartTimer) clearTimeout(this.restartTimer);
+          this.restartTimer = setTimeout(() => {
+            if (this.isListening && this.recognition) {
+              try {
+                this.recognition.start();
+              } catch (e) {}
+            }
+          }, 600);
         }
       };
 
@@ -131,6 +156,7 @@ export class LiveSpeechRecognizer {
       return true;
     } catch (err) {
       console.warn('[LiveSTT] Không thể bắt đầu nhận diện giọng nói:', err);
+      this.isListening = false;
       return false;
     }
   }
@@ -169,6 +195,10 @@ export class LiveSpeechRecognizer {
    */
   stop() {
     this.isListening = false;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
     if (this.recognition) {
       try {
         this.recognition.stop();
