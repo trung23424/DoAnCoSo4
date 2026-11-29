@@ -791,23 +791,23 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
       </div>
 
       {/* ================= BOTTOM CONTROL BAR ================= */}
-      <footer className="h-20 bg-slate-900 border-t border-slate-800/80 px-6 flex items-center justify-between z-20 flex-shrink-0">
+      <footer className="h-20 bg-slate-900 border-t border-slate-800/80 px-6 flex items-center justify-between relative z-30 flex-shrink-0">
         {/* Left: AI Recording Quick Pill */}
         <div className="flex items-center gap-2">
           <button
             onClick={toggleRecording}
-            className={`px-3.5 py-2 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
+            className={`px-3.5 py-2 rounded-2xl border text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap ${
               isRecording
-                ? 'bg-rose-950/60 border-rose-600/40 text-rose-300'
-                : 'bg-slate-800 border-slate-700 text-slate-400'
+                ? 'bg-rose-900/70 border-rose-500/60 text-rose-200 shadow-sm shadow-rose-900/40'
+                : 'bg-slate-700 border-slate-600 text-slate-100'
             }`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
-                isRecording ? 'bg-rose-500 animate-pulse' : 'bg-slate-500'
+              className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                isRecording ? 'bg-rose-400 animate-pulse' : 'bg-slate-400'
               }`}
             />
-            <span>{isRecording ? 'AI Secretary Thu âm' : 'Đã dừng thu'}</span>
+            <span className="leading-none">{isRecording ? 'AI Secretary Thu âm' : 'Đã dừng thu'}</span>
           </button>
         </div>
 
