@@ -35,8 +35,10 @@ export default function useMeetingRoomController({
     roomConfig?.autoRecord !== undefined ? roomConfig.autoRecord : true
   );
 
-  const roomTitle = roomConfig?.title || meetingRoomData.roomTitle;
   const roomId = roomConfig?.roomId || meetingRoomData.roomId;
+  const [roomTitle, setRoomTitle] = useState(
+    roomConfig?.title?.trim() || `Phòng họp ${roomId}`
+  );
 
   // Trạng thái kết nối WebRTC P2P
   const [connectionStatus, setConnectionStatus] = useState('idle'); // idle | requesting-media | connecting | connected | disconnected | failed
@@ -48,15 +50,15 @@ export default function useMeetingRoomController({
   // Bộ đếm thời gian họp (Timer)
   const [seconds, setSeconds] = useState(0);
 
-  // Phụ đề thời gian thực (Live Captions do AI nhận dạng)
+  // Phụ đề thời gian thực (Live Captions do AI nhận dạng từ Micro thật)
   const [showCaptions, setShowCaptions] = useState(true);
-  const [captionIndex, setCaptionIndex] = useState(0);
   const [liveCaption, setLiveCaption] = useState(null);
   const [liveTranscript, setLiveTranscript] = useState([]);
+  const captionTimeoutRef = useRef(null);
 
   // Panel cạnh bên (Participants / Chat / P2P Info)
   const [activeSidePanel, setActiveSidePanel] = useState(null); // 'participants' | 'chat' | 'p2p' | null
-  const [chatMessages, setChatMessages] = useState(meetingRoomData.initialChat);
+  const [chatMessages, setChatMessages] = useState([]);
   const [inputChat, setInputChat] = useState('');
 
   // Trạng thái Kết thúc họp & Xử lý AI
@@ -71,6 +73,32 @@ export default function useMeetingRoomController({
   const pcRef = useRef(null);
   const cleanupRef = useRef(null);
   const screenTrackRef = useRef(null);
+  const sendP2PDataRef = useRef(null);
+
+  // Xử lý gói tin P2P nhận được từ máy đối tác qua WebRTC DataChannel
+  const handleIncomingP2PData = (data) => {
+    if (!data || !data.type) return;
+
+    if (data.type === 'live-caption') {
+      // Đối tác đang nói (Live Caption từ xa)
+      setLiveCaption(data.caption);
+      if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
+      if (data.caption?.isFinal) {
+        captionTimeoutRef.current = setTimeout(() => {
+          setLiveCaption(null);
+        }, 5000);
+      }
+    } else if (data.type === 'final-transcript-item') {
+      // Đối tác đã nói xong một câu thoại hoàn chỉnh
+      if (data.item) {
+        setLiveTranscript((prev) => {
+          const exists = prev.some((it) => it.id === data.item.id);
+          if (exists) return prev;
+          return [...prev, data.item];
+        });
+      }
+    }
+  };
 
   // Đồng hồ đếm thời gian họp
   useEffect(() => {
@@ -80,16 +108,7 @@ export default function useMeetingRoomController({
     return () => clearInterval(timer);
   }, []);
 
-  // Giả lập phụ đề nhảy theo thời gian (mô phỏng Whisper Live)
-  useEffect(() => {
-    if (!showCaptions) return;
-    const interval = setInterval(() => {
-      setCaptionIndex((prev) => (prev + 1) % meetingRoomData.sampleCaptions.length);
-    }, 6000);
-    return () => clearInterval(interval);
-  }, [showCaptions]);
-
-  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (Live STT qua Web Speech API)
+  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (Live STT qua Web Speech API từ Micro thật)
   useEffect(() => {
     if (showCaptions && isMicOn) {
       const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
@@ -97,17 +116,54 @@ export default function useMeetingRoomController({
         speaker: speakerName,
         onCaption: (caption) => {
           setLiveCaption(caption);
+          if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
+          if (caption?.isFinal) {
+            // Tự động ẩn phụ đề sau 5 giây im lặng khi câu đã nói xong
+            captionTimeoutRef.current = setTimeout(() => {
+              setLiveCaption(null);
+            }, 5000);
+          }
+
+          // Phát phụ đề thời gian thực sang máy đối tác qua WebRTC DataChannel
+          if (sendP2PDataRef.current) {
+            sendP2PDataRef.current({
+              type: 'live-caption',
+              caption: {
+                ...caption,
+                speaker: speakerName,
+                isRemote: true,
+              },
+            });
+          }
         },
         onTranscriptUpdate: (list) => {
-          setLiveTranscript(list);
+          const latestItem = list[list.length - 1];
+          if (latestItem) {
+            // Cập nhật vào danh sách transcript của máy mình
+            setLiveTranscript((prev) => {
+              const exists = prev.some((it) => it.id === latestItem.id);
+              if (exists) return prev;
+              return [...prev, latestItem];
+            });
+
+            // Đồng bộ câu thoại hoàn chỉnh sang đối tác
+            if (sendP2PDataRef.current) {
+              sendP2PDataRef.current({
+                type: 'final-transcript-item',
+                item: latestItem,
+              });
+            }
+          }
         },
       });
     } else {
       liveSpeechRecognizer.stop();
+      setLiveCaption(null);
     }
 
     return () => {
       liveSpeechRecognizer.stop();
+      if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
     };
   }, [showCaptions, isMicOn, currentUser]);
 
@@ -152,7 +208,7 @@ export default function useMeetingRoomController({
 
         setConnectionStatus('connecting');
 
-        // 2. Định nghĩa các callback khi nhận remote stream hoặc thay đổi trạng thái
+        // 2. Định nghĩa các callback khi nhận remote stream, thay đổi trạng thái hoặc nhận dữ liệu DataChannel
         const callbacks = {
           onRemoteStream: (rStream) => {
             if (!isMounted) return;
@@ -176,6 +232,10 @@ export default function useMeetingRoomController({
             } else if (state === 'disconnected' || state === 'failed') {
               setIsPeerConnected(false);
             }
+          },
+          onDataMessage: (data) => {
+            if (!isMounted || !data) return;
+            handleIncomingP2PData(data);
           },
         };
 
@@ -203,6 +263,7 @@ export default function useMeetingRoomController({
 
         pcRef.current = session.pc;
         cleanupRef.current = session.cleanup;
+        sendP2PDataRef.current = session.sendMessage;
       } catch (err) {
         console.warn('[WebRTC] Lỗi kết nối phòng họp:', err);
         if (isMounted) {
@@ -215,6 +276,7 @@ export default function useMeetingRoomController({
 
     return () => {
       isMounted = false;
+      sendP2PDataRef.current = null;
       meetingRecorder.cleanup();
       if (cleanupRef.current) {
         cleanupRef.current();
@@ -424,7 +486,8 @@ export default function useMeetingRoomController({
       setAiStep(2); // Bước 2: OpenAI Whisper STT xử lý lời thoại tiếng Việt
 
       const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
-      const fallbackList = finalTranscripts.length > 0 ? finalTranscripts : liveTranscript;
+      // Ưu tiên toàn bộ danh sách hội thoại đa bên đã được đồng bộ thời gian thực
+      const fallbackList = liveTranscript.length > 0 ? liveTranscript : finalTranscripts;
       let transcriptsToProcess = fallbackList;
 
       try {
@@ -487,9 +550,12 @@ export default function useMeetingRoomController({
     const unsubscribe = onSnapshot(
       meetingDocRef,
       (docSnap) => {
-        if (docSnap.exists() && !isForceClosedHandledRef.current) {
+        if (docSnap.exists()) {
           const data = docSnap.data();
-          if (data.isForceClosed) {
+          if (data.title && data.title.trim()) {
+            setRoomTitle(data.title.trim());
+          }
+          if (data.isForceClosed && !isForceClosedHandledRef.current) {
             isForceClosedHandledRef.current = true;
             console.warn(`[MeetingRoom] Phòng ${roomId} đã bị Admin buộc kết thúc.`);
             alert('Thông báo: Cuộc họp này đã được Quản trị viên (Admin) buộc kết thúc!');
@@ -519,18 +585,52 @@ export default function useMeetingRoomController({
     latency: connectionStatus === 'connected' ? '14ms' : '--',
   };
 
+  // Danh sách thành viên thực tế đang tham gia trong phòng
+  const localName = currentUser?.name || currentUser?.fullName || 'Bạn';
+  const localInitials =
+    localName
+      .trim()
+      .split(' ')
+      .map((n) => n[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() || 'SV';
+
+  const realParticipants = [
+    {
+      id: currentUser?.id || 'peer-self',
+      name: `${localName} (Bạn)`,
+      role: roomConfig?.isHost !== false ? 'Host · Chủ phòng' : 'Thành viên tham gia',
+      avatar: currentUser?.avatar || localInitials,
+      isSelf: true,
+      isMicOn,
+      isCamOn,
+    },
+  ];
+
+  if (isPeerConnected) {
+    realParticipants.push({
+      id: 'peer-remote',
+      name: 'Thành viên P2P (Đối tác)',
+      role: 'Kết nối WebRTC trực tiếp',
+      avatar: 'P2',
+      isSelf: false,
+      isMicOn: true,
+      isCamOn: true,
+    });
+  }
+
   return {
     roomTitle,
     roomId,
     networkInfo: p2pNetworkInfo,
-    participants: meetingRoomData.participants,
+    participants: realParticipants,
     isMicOn,
     isCamOn,
     isScreenSharing,
     isRecording,
     formattedTime,
     showCaptions,
-    currentCaption: meetingRoomData.sampleCaptions[captionIndex],
     liveCaption,
     liveTranscript,
     activeSidePanel,

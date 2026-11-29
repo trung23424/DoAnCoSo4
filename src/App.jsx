@@ -67,6 +67,28 @@ function App() {
     }
   }, [currentView, currentUser]);
 
+  // Hỗ trợ tham gia cuộc họp trực tiếp từ Link mời (?join=asm-xxxxxx hoặc ?room=asm-xxxxxx)
+  useEffect(() => {
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const joinId = searchParams.get('join') || searchParams.get('room');
+      if (joinId && joinId.trim()) {
+        const cleanId = joinId.trim();
+        setActiveRoomConfig({
+          roomId: cleanId,
+          title: `Phòng họp ${cleanId}`,
+          isHost: false,
+          initialMic: true,
+          initialCam: true,
+          autoRecord: true,
+        });
+        setCurrentView('meeting-room');
+      }
+    } catch (e) {
+      console.warn('Lỗi đọc param join link:', e);
+    }
+  }, []);
+
   // Modal tạo phòng họp mới
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [activeRoomConfig, setActiveRoomConfig] = useState(null);

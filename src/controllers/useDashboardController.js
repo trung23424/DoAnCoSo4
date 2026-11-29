@@ -40,14 +40,23 @@ export default function useDashboardController(currentUser) {
   };
 
   // Xóa cuộc họp trực tiếp trên Cloud Firestore
-  const handleDeleteMeeting = async (id) => {
-    if (window.confirm('Bạn có chắc chắn muốn xóa cuộc họp này khỏi Cloud Firestore?')) {
+  // MeetingCard truyền vào cả object meeting, nên cần extract .id
+  const handleDeleteMeeting = async (meetingOrId) => {
+    const meetingId = typeof meetingOrId === 'object' ? meetingOrId?.id : meetingOrId;
+    if (!meetingId) {
+      console.warn('[handleDeleteMeeting] Không tìm thấy meetingId hợp lệ:', meetingOrId);
+      return;
+    }
+    const meetingTitle = typeof meetingOrId === 'object' ? meetingOrId?.title : meetingId;
+    if (window.confirm(`Bạn có chắc chắn muốn xóa cuộc họp "${meetingTitle}" khỏi Cloud Firestore?\n\nHành động này không thể hoàn tác.`)) {
       try {
-        await deleteMeetingFromFirestore(id);
+        await deleteMeetingFromFirestore(meetingId);
       } catch (err) {
         console.warn('Lỗi khi xóa cuộc họp:', err);
+        alert('Xóa thất bại. Vui lòng thử lại.');
+        return;
       }
-      setMeetings((prev) => prev.filter((m) => m.id !== id));
+      setMeetings((prev) => prev.filter((m) => m.id !== meetingId));
     }
   };
 

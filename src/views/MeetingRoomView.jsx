@@ -21,7 +21,110 @@ import {
   Bot,
   Layers,
   Volume2,
+  Link as LinkIcon,
 } from 'lucide-react';
+
+/**
+ * Component hiển thị sóng âm Equalizer thời gian thực từ Micro sử dụng Web Audio API
+ * - Tự động bắt biên độ giọng nói từ localStream (AnalyserNode).
+ * - Khi nói chuyện: các vạch sóng nhảy múa theo độ to/nhỏ của giọng nói.
+ * - Khi im lặng hoặc tắt mic: các vạch nằm phẳng, mờ êm dịu.
+ */
+function LiveAudioVisualizer({ localStream, isMicOn, className = '' }) {
+  const [levels, setLevels] = React.useState([0.15, 0.25, 0.15, 0.3, 0.15]);
+  const animFrameRef = React.useRef(null);
+  const audioCtxRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!isMicOn || !localStream) {
+      setLevels([0.15, 0.15, 0.15, 0.15, 0.15]);
+      return;
+    }
+
+    const audioTracks = localStream.getAudioTracks();
+    if (!audioTracks || audioTracks.length === 0 || !audioTracks[0].enabled) {
+      setLevels([0.15, 0.15, 0.15, 0.15, 0.15]);
+      return;
+    }
+
+    let isCancelled = false;
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+
+      const audioCtx = new AudioContextClass();
+      audioCtxRef.current = audioCtx;
+
+      if (audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
+
+      const source = audioCtx.createMediaStreamSource(localStream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.65;
+      source.connect(analyser);
+
+      const bufferLength = analyser.frequencyBinCount;
+      const dataArray = new Uint8Array(bufferLength);
+
+      const tick = () => {
+        if (isCancelled) return;
+        analyser.getByteFrequencyData(dataArray);
+
+        // Chuẩn hóa 5 dải tần số đại diện của giọng nói (bins 1, 3, 5, 7, 9)
+        const b1 = Math.max(0.15, (dataArray[1] || 0) / 255);
+        const b2 = Math.max(0.2, (dataArray[3] || 0) / 255);
+        const b3 = Math.max(0.15, (dataArray[5] || 0) / 255);
+        const b4 = Math.max(0.25, (dataArray[7] || 0) / 255);
+        const b5 = Math.max(0.15, (dataArray[9] || 0) / 255);
+
+        setLevels([b1, b2, b3, b4, b5]);
+        animFrameRef.current = requestAnimationFrame(tick);
+      };
+
+      tick();
+    } catch (err) {
+      console.warn('[LiveAudioVisualizer] Lỗi khởi tạo Web Audio API:', err);
+    }
+
+    return () => {
+      isCancelled = true;
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+      }
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, [localStream, isMicOn]);
+
+  const barColors = [
+    'bg-indigo-400',
+    'bg-blue-400',
+    'bg-indigo-400',
+    'bg-amber-400',
+    'bg-indigo-400',
+  ];
+
+  return (
+    <div className={`flex items-center gap-0.5 h-6 ${className}`}>
+      {levels.map((lvl, idx) => {
+        const heightPx = Math.round(lvl * 24);
+        return (
+          <span
+            key={idx}
+            className={`w-0.5 rounded-full transition-all duration-75 ${barColors[idx % barColors.length]}`}
+            style={{
+              height: `${Math.max(4, heightPx)}px`,
+              opacity: isMicOn ? (lvl > 0.25 ? 1 : 0.6) : 0.25,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
 
 export default function MeetingRoomView({ onMeetingFinished, roomConfig, currentUser }) {
   const {
@@ -35,7 +138,6 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
     isRecording,
     formattedTime,
     showCaptions,
-    currentCaption,
     liveCaption,
     liveTranscript,
     activeSidePanel,
@@ -61,6 +163,8 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
   } = useMeetingRoomController({ onMeetingFinished, roomConfig, currentUser });
 
   const [copiedId, setCopiedId] = React.useState(false);
+  const [copiedLink, setCopiedLink] = React.useState(false);
+  const [isSecretaryExpanded, setIsSecretaryExpanded] = React.useState(false);
 
   // Đồng bộ luồng video vào thẻ HTML Video
   React.useEffect(() => {
@@ -81,26 +185,36 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
     setTimeout(() => setCopiedId(false), 2000);
   };
 
+  const copyInviteLink = () => {
+    const inviteUrl = `${window.location.origin}/?join=${roomId}`;
+    navigator.clipboard?.writeText(inviteUrl);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+  };
+
   return (
     <div className="h-screen w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden font-sans select-none relative">
       {/* ================= TOP BAR ================= */}
-      <header className="h-16 px-6 bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between z-20 flex-shrink-0">
+      <header className="h-16 px-4 md:px-6 bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between gap-3 z-20 flex-shrink-0">
         {/* Left: Room Title, Room ID & P2P Badge */}
-        <div className="flex items-center gap-3.5">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-xl bg-blue-800/90 text-white flex items-center justify-center font-bold shadow-md shadow-blue-800/30">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-blue-800/90 text-white flex items-center justify-center font-bold shadow-md shadow-blue-800/30 flex-shrink-0">
               <Sparkles className="w-4 h-4 text-amber-300" />
             </div>
-            <div>
-              <h1 className="text-sm font-bold text-white tracking-tight leading-tight">
+            <div className="min-w-0">
+              <h1
+                title={roomTitle}
+                className="text-sm font-bold text-white tracking-tight leading-tight whitespace-nowrap truncate max-w-[160px] sm:max-w-[240px] lg:max-w-[320px]"
+              >
                 {roomTitle}
               </h1>
-              <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400 whitespace-nowrap">
                 <span className="font-mono text-slate-300">{roomId}</span>
                 <button
                   onClick={copyRoomId}
                   title="Sao chép mã phòng"
-                  className="hover:text-white transition-colors"
+                  className="hover:text-white transition-colors cursor-pointer"
                 >
                   {copiedId ? (
                     <Check className="w-3 h-3 text-emerald-400" />
@@ -112,41 +226,41 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
             </div>
           </div>
 
-          <span className="text-slate-700">|</span>
+          <span className="text-slate-700 hidden lg:inline">|</span>
 
           {/* P2P Network Indicator */}
           <button
             onClick={() => toggleSidePanel('p2p')}
-            className="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-medium hover:bg-emerald-900/50 transition-colors"
+            className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-medium hover:bg-emerald-900/50 transition-colors whitespace-nowrap cursor-pointer"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
             <span>{networkInfo.protocol}</span>
             <span className="text-emerald-500/80 text-[10px]">({networkInfo.latency})</span>
           </button>
         </div>
 
         {/* Center: AI Recording Timer */}
-        <div className="flex items-center gap-2.5 bg-slate-800/80 border border-slate-700/60 px-4 py-1.5 rounded-full text-xs font-medium shadow-inner">
-          <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping" />
+        <div className="flex items-center gap-2 bg-slate-800/80 border border-slate-700/60 px-3.5 py-1.5 rounded-full text-xs font-medium shadow-inner whitespace-nowrap flex-shrink-0">
+          <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping flex-shrink-0" />
           <span className="text-rose-400 font-bold tracking-wider">REC</span>
           <span className="text-slate-300 font-mono font-semibold">{formattedTime}</span>
-          <span className="text-slate-500">•</span>
-          <span className="text-amber-300 flex items-center gap-1 font-semibold text-[11px]">
+          <span className="text-slate-500 hidden sm:inline">•</span>
+          <span className="text-amber-300 hidden sm:flex items-center gap-1 font-semibold text-[11px]">
             <Bot className="w-3.5 h-3.5" />
-            <span>AI Secretary Active</span>
+            <span>AI Secretary</span>
           </span>
         </div>
 
         {/* Right: Security & Participants count */}
-        <div className="flex items-center gap-3">
-          <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-400">
+        <div className="flex items-center gap-2.5 flex-shrink-0">
+          <div className="hidden xl:flex items-center gap-1.5 text-xs text-slate-400 whitespace-nowrap">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
             <span>DTLS / SRTP E2EE</span>
           </div>
 
           <button
             onClick={() => toggleSidePanel('participants')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Users className="w-3.5 h-3.5 text-blue-400" />
             <span>{participants.length} người</span>
@@ -158,10 +272,67 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
       <div className="flex-1 flex overflow-hidden relative">
         {/* VIDEO GRID AREA */}
         <main className="flex-1 p-4 md:p-6 flex flex-col justify-between overflow-hidden relative">
-          {/* Grid Layout 2x2 WebRTC Video Call */}
-          <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-4 h-full max-h-[calc(100vh-160px)]">
+          {/* Floating Invite Banner khi chưa có đối tác tham gia */}
+          {!isPeerConnected && (
+            <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 max-w-[95%] animate-fade-in pointer-events-auto">
+              <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 px-4 py-2 rounded-2xl bg-slate-900/85 backdrop-blur-xl border border-slate-700/70 shadow-2xl shadow-black/50 text-xs">
+                {/* Radar pulse dot & Status */}
+                <div className="flex items-center gap-2 text-slate-300">
+                  <span className="relative flex h-2.5 w-2.5">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-500"></span>
+                  </span>
+                  <span className="font-medium text-slate-200">Đang chờ thành viên khác tham gia...</span>
+                </div>
+
+                <span className="hidden sm:inline text-slate-700">|</span>
+
+                {/* Room Code Badge */}
+                <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-950/80 border border-slate-700/60 font-mono text-[11px] text-blue-300">
+                  <span>Mã: <strong className="text-white font-semibold">{roomId}</strong></span>
+                  <button
+                    onClick={copyRoomId}
+                    title="Sao chép mã phòng"
+                    className="p-0.5 hover:text-white transition-colors cursor-pointer"
+                  >
+                    {copiedId ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+                </div>
+
+                {/* Copy Invite Link Button */}
+                <button
+                  onClick={copyInviteLink}
+                  className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 hover:text-blue-100 border border-blue-500/30 transition-all font-medium text-[11px] cursor-pointer active:scale-95 shadow-sm"
+                  title="Sao chép đường dẫn mời tham gia phòng"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="text-emerald-300 font-semibold">Đã sao chép link!</span>
+                    </>
+                  ) : (
+                    <>
+                      <LinkIcon className="w-3.5 h-3.5 text-blue-400" />
+                      <span>Sao chép link mời</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Dynamic Video Grid: 1 mình: Full Spotlight; 2 người: Chia đôi 1x2 */}
+          <div
+            className={`flex-1 grid gap-4 w-full h-full min-h-0 overflow-hidden transition-all duration-300 ${
+              isPeerConnected ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
             {/* ================= TILE 1: BẢN THÂN (LOCAL USER) ================= */}
-            <div className="relative rounded-3xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl">
+            <div className="relative rounded-3xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl w-full h-full min-h-0">
               {isCamOn ? (
                 <video
                   ref={userVideoRef}
@@ -207,151 +378,227 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
               </div>
             </div>
 
-            {/* ================= TILE 2: THÀNH VIÊN P2P (REMOTE PEER) ================= */}
-            <div className={`relative rounded-3xl bg-slate-900 border overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl ${
-              isPeerConnected ? 'border-emerald-500/60 ring-2 ring-emerald-500/20' : 'border-slate-800'
-            }`}>
-              {isPeerConnected ? (
-                <>
-                  <video
-                    ref={remoteVideoRef}
-                    autoPlay
-                    playsInline
-                    className="w-full h-full object-cover"
-                  />
-                  {/* Top-Right: P2P Connected Badge */}
-                  <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-950/80 backdrop-blur-md text-[10px] font-mono text-emerald-300 border border-emerald-500/40">
-                      P2P Connected · 14ms
-                    </span>
-                    <div className="p-1 rounded-full bg-slate-950/70 backdrop-blur-md text-emerald-400">
-                      <Activity className="w-3.5 h-3.5" />
-                    </div>
-                  </div>
-
-                  {/* Bottom-Left: Name tag */}
-                  <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800/80 text-xs font-semibold text-white shadow-lg">
-                    <span>Thành viên P2P (Đối tác)</span>
-                    <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
-                      <Mic className="w-3 h-3" />
-                    </div>
-                  </div>
-                </>
-              ) : (
-                /* Waiting State / Radar Animation */
-                <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-800/60 to-slate-900 flex flex-col items-center justify-center p-6 text-center relative overflow-hidden">
-                  <div className="relative mb-3">
-                    <div className="w-16 h-16 rounded-full bg-blue-600/10 border border-blue-500/30 flex items-center justify-center animate-pulse">
-                      <Radio className="w-7 h-7 text-blue-400" />
-                    </div>
-                    <span className="absolute top-0 right-0 flex h-3 w-3">
-                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-                      <span className="relative inline-flex rounded-full h-3 w-3 bg-blue-500"></span>
-                    </span>
-                  </div>
-
-                  <h3 className="text-white font-bold text-sm tracking-tight">Đang chờ đối tác tham gia...</h3>
-                  <p className="text-slate-400 text-xs mt-1 max-w-xs leading-relaxed">
-                    Mở một tab khác hoặc gửi mã phòng cho thành viên nhóm để kết nối Video Call P2P qua Firestore
-                  </p>
-
-                  <div className="mt-3.5 flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-950/80 border border-slate-700/80 text-xs font-mono text-blue-300 shadow-inner">
-                    <span>Mã: {roomId}</span>
-                    <button
-                      onClick={copyRoomId}
-                      className="p-1 hover:text-white transition-colors"
-                      title="Sao chép mã phòng"
-                    >
-                      {copiedId ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* ================= TILE 3: TRỢ LÝ AI SMARTMEET (AI SECRETARY) ================= */}
-            <div className="relative rounded-3xl bg-gradient-to-br from-slate-900 via-indigo-950/30 to-slate-900 border border-indigo-500/30 overflow-hidden flex items-center justify-center shadow-xl">
-              <div className="flex flex-col items-center justify-center gap-3">
-                <div className="relative">
-                  <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-lg shadow-indigo-600/25">
-                    <Bot className="w-10 h-10" />
-                  </div>
-                  <span className="absolute -top-1 -right-1 flex h-4 w-4">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-4 w-4 bg-emerald-500"></span>
+            {/* ================= TILE 2: THÀNH VIÊN P2P (REMOTE PEER - CHỈ HIỆN KHI ĐÃ KẾT NỐI) ================= */}
+            {isPeerConnected && (
+              <div className="relative rounded-3xl bg-slate-900 border border-emerald-500/60 ring-2 ring-emerald-500/20 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl w-full h-full min-h-0">
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  className="w-full h-full object-cover"
+                />
+                {/* Top-Right: P2P Connected Badge */}
+                <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-950/80 backdrop-blur-md text-[10px] font-mono text-emerald-300 border border-emerald-500/40">
+                    P2P Connected · 14ms
                   </span>
+                  <div className="p-1 rounded-full bg-slate-950/70 backdrop-blur-md text-emerald-400">
+                    <Activity className="w-3.5 h-3.5" />
+                  </div>
                 </div>
-                <div className="text-center">
-                  <h4 className="font-bold text-sm text-white">AI SmartMeet Secretary</h4>
-                  <p className="text-[11px] text-indigo-300 mt-0.5">Nhận dạng thời gian thực (Whisper & Gemini)</p>
-                </div>
-                {/* Simulated Audio Wave */}
-                <div className="flex items-center gap-1 mt-1">
-                  <span className="w-1 h-3 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="w-1 h-6 bg-blue-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="w-1 h-4 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
-                  <span className="w-1 h-7 bg-amber-400 rounded-full animate-bounce" style={{ animationDelay: '450ms' }} />
-                  <span className="w-1 h-3 bg-indigo-400 rounded-full animate-bounce" style={{ animationDelay: '600ms' }} />
-                </div>
-              </div>
 
-              {/* Top-Right: AI Core Tag */}
-              <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-full bg-indigo-950/80 backdrop-blur-md text-[10px] font-mono text-indigo-300 border border-indigo-500/30 flex items-center gap-1">
-                  <Sparkles className="w-3 h-3 text-amber-300" />
-                  <span>AI Core Active</span>
-                </span>
-              </div>
-
-              {/* Bottom-Left: Tag */}
-              <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800 text-xs font-semibold text-white shadow-lg">
-                <span>Trợ lý AI Cuộc họp</span>
-                <div className="w-5 h-5 rounded-full flex items-center justify-center bg-indigo-900 text-indigo-300">
-                  <Bot className="w-3 h-3" />
+                {/* Bottom-Left: Name tag */}
+                <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800/80 text-xs font-semibold text-white shadow-lg">
+                  <span>Thành viên P2P (Đối tác)</span>
+                  <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
+                    <Mic className="w-3 h-3" />
+                  </div>
                 </div>
               </div>
-            </div>
-
-            {/* ================= TILE 4: CỐ VẤN / BAN HƯỚNG DẪN VKU ================= */}
-            <div className="relative rounded-3xl bg-slate-900 border border-slate-800 hover:border-slate-700 overflow-hidden flex items-center justify-center transition-all duration-300 shadow-xl">
-              <div className="flex flex-col items-center justify-center gap-3">
-                <div className="w-20 h-20 rounded-full bg-amber-950/80 border border-amber-600/40 text-amber-300 font-extrabold text-2xl flex items-center justify-center shadow-lg">
-                  ML
-                </div>
-                <div className="text-center">
-                  <h4 className="font-bold text-sm text-white">ThS. Mai Lam</h4>
-                  <p className="text-[11px] text-slate-400 mt-0.5">Giảng viên hướng dẫn (Khoa KHMT - VKU)</p>
-                </div>
-              </div>
-
-              {/* Top-Right: VKU Mentor Tag */}
-              <div className="absolute top-3 right-3 flex items-center gap-1.5">
-                <span className="px-2 py-0.5 rounded-full bg-amber-950/70 backdrop-blur-md text-[10px] font-mono text-amber-300 border border-amber-500/30">
-                  VKU Mentor
-                </span>
-              </div>
-
-              {/* Bottom-Left: Name tag */}
-              <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800 text-xs font-semibold text-white shadow-lg">
-                <span>ThS. Mai Lam (Cố vấn)</span>
-                <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
-                  <Mic className="w-3 h-3" />
-                </div>
-              </div>
-            </div>
+            )}
           </div>
 
-          {/* Real-time Subtitles (Live Captions Overlay do AI nhận dạng) */}
-          {showCaptions && (liveCaption || currentCaption) && (
-            <div className="w-full flex justify-center mt-3 z-10">
-              <div className="max-w-2xl px-5 py-2.5 rounded-2xl bg-slate-900/90 backdrop-blur-xl border border-slate-700/80 text-center shadow-2xl animate-fade-in">
-                <p className="text-xs text-slate-200">
-                  <span className="font-bold text-amber-300 mr-1.5">
-                    ✨ [{(liveCaption || currentCaption).speaker}]:
+          {/* ================= FLOATING AI SECRETARY WIDGET ================= */}
+          <div className="absolute bottom-6 right-6 z-30 hidden sm:flex flex-col items-end gap-2.5 pointer-events-auto">
+            {/* Expanded Secretary Flyout Panel */}
+            {isSecretaryExpanded && (
+              <div className="w-80 p-4 rounded-3xl bg-slate-900/95 backdrop-blur-2xl border border-indigo-500/40 shadow-2xl shadow-indigo-950/70 text-xs animate-fade-in flex flex-col gap-3">
+                {/* Header */}
+                <div className="flex items-center justify-between pb-2.5 border-b border-slate-800">
+                  <div className="flex items-center gap-2">
+                    <div className="w-7 h-7 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-600/30">
+                      <Bot className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-white text-xs">AI SmartMeet Secretary</h4>
+                      <p className="text-[10px] text-indigo-300">Trợ lý thư ký thông minh</p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => setIsSecretaryExpanded(false)}
+                    className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                    title="Đóng bảng AI Secretary"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Dual Engines Status */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2.5 rounded-2xl bg-slate-800/70 border border-slate-700/60">
+                    <div className="flex items-center gap-1.5 text-indigo-300 font-semibold text-[11px] mb-1">
+                      <Activity className="w-3.5 h-3.5 text-blue-400" />
+                      <span>STT Engine</span>
+                    </div>
+                    <p className="text-[10px] text-slate-300 font-mono">Whisper large-v3</p>
+                  </div>
+
+                  <div className="p-2.5 rounded-2xl bg-slate-800/70 border border-slate-700/60">
+                    <div className="flex items-center gap-1.5 text-indigo-300 font-semibold text-[11px] mb-1">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                      <span>LLM Engine</span>
+                    </div>
+                    <p className="text-[10px] text-slate-300 font-mono">Gemini 1.5 Pro</p>
+                  </div>
+                </div>
+
+                {/* Realtime Recording & Transcript Stats */}
+                <div className="p-2.5 rounded-2xl bg-indigo-950/30 border border-indigo-500/20 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        isRecording ? 'bg-rose-500 animate-pulse' : 'bg-slate-500'
+                      }`}
+                    />
+                    <span className="text-[11px] font-medium text-slate-200">
+                      {isRecording ? 'Đang thu âm cuộc họp' : 'Đã tạm dừng thu âm'}
+                    </span>
+                  </div>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-indigo-300 border border-indigo-500/30 font-mono">
+                    {liveTranscript?.length || 0} câu thoại
                   </span>
-                  <span>{(liveCaption || currentCaption).text}</span>
-                </p>
+                </div>
+
+                {/* Live Audio Equalizer Monitor (Web Audio API) */}
+                <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className={`w-3.5 h-3.5 ${isMicOn ? 'text-indigo-400' : 'text-slate-600'}`} />
+                    <span className="text-[11px] text-slate-400">
+                      {isMicOn ? 'Sóng âm Micro thực tế:' : 'Micro đang tắt'}
+                    </span>
+                  </div>
+                  <LiveAudioVisualizer localStream={localStream} isMicOn={isMicOn} />
+                </div>
+
+                {/* Live Voice Quote preview */}
+                <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300">
+                  <div className="text-[10px] text-slate-500 uppercase tracking-wider font-semibold mb-1 flex items-center justify-between">
+                    <span>Lời thoại gần nhất</span>
+                    {liveCaption?.speaker && (
+                      <span
+                        className={`text-[9px] font-mono px-1.5 py-0.5 rounded-md border ${
+                          liveCaption.isRemote
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                            : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                        }`}
+                      >
+                        {liveCaption.isRemote ? 'P2P Remote' : 'Local Mic'}
+                      </span>
+                    )}
+                  </div>
+                  {liveCaption?.text ? (
+                    <p className="italic text-slate-200 line-clamp-2">
+                      &ldquo;{liveCaption.text}&rdquo;
+                      <span
+                        className={`block text-[10px] font-semibold not-italic mt-1 ${
+                          liveCaption.isRemote ? 'text-emerald-400' : 'text-amber-400'
+                        }`}
+                      >
+                        — {liveCaption.speaker} {liveCaption.isRemote ? '(Đối tác P2P)' : '(Bạn)'}
+                      </span>
+                    </p>
+                  ) : (
+                    <p className="text-slate-500 italic text-[11px]">
+                      Sẵn sàng lắng nghe phát biểu từ micro...
+                    </p>
+                  )}
+                </div>
+
+                {/* Footer action toggle phụ đề */}
+                <div className="flex items-center justify-between pt-1 border-t border-slate-800/60">
+                  <span className="text-[10px] text-slate-400">Hiển thị phụ đề trực tiếp</span>
+                  <button
+                    onClick={toggleCaptions}
+                    className={`px-2.5 py-1 rounded-xl text-[10px] font-semibold border transition-all cursor-pointer ${
+                      showCaptions
+                        ? 'bg-blue-600/30 text-blue-300 border-blue-500/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {showCaptions ? 'Đang bật' : 'Đang tắt'}
+                  </button>
+                </div>
               </div>
+            )}
+
+            {/* AI Secretary Floating Capsule (Click để mở rộng/thu gọn) */}
+            <button
+              onClick={() => setIsSecretaryExpanded((prev) => !prev)}
+              className={`group flex items-center gap-3 px-4 py-2 rounded-full bg-slate-900/90 hover:bg-slate-900 backdrop-blur-2xl border shadow-2xl transition-all duration-300 cursor-pointer active:scale-95 ${
+                isSecretaryExpanded
+                  ? 'border-indigo-400 shadow-indigo-600/30 ring-1 ring-indigo-400/40'
+                  : 'border-indigo-500/50 hover:border-indigo-400 shadow-indigo-950/60'
+              }`}
+              title={isSecretaryExpanded ? 'Thu gọn AI Secretary' : 'Mở rộng AI Secretary'}
+            >
+              {/* Bot Avatar Glowing */}
+              <div className="relative flex items-center justify-center w-7 h-7 rounded-full bg-gradient-to-tr from-indigo-600 via-blue-600 to-violet-600 text-white shadow-md shadow-indigo-600/40 group-hover:scale-105 transition-transform">
+                <Bot className="w-3.5 h-3.5" />
+                <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                </span>
+              </div>
+
+              {/* Info text */}
+              <div className="flex flex-col text-left">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-bold text-white text-[11px] tracking-wide">AI Secretary</span>
+                  <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/25 text-[9px] font-mono font-semibold text-indigo-300 border border-indigo-400/30 flex items-center gap-0.5">
+                    <Sparkles className="w-2.5 h-2.5 text-amber-300" />
+                    <span>Live</span>
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-400 font-medium">
+                  {isRecording ? 'Đang lắng nghe & ghi chép' : 'Tạm dừng ghi âm'}
+                </span>
+              </div>
+
+              {/* Sóng âm Micro thật (Web Audio API) */}
+              <div className="pl-2 border-l border-slate-700/80">
+                <LiveAudioVisualizer localStream={localStream} isMicOn={isMicOn} />
+              </div>
+            </button>
+          </div>
+
+          {/* Real-time Subtitles (Live Captions Overlay phân biệt đa người nói) */}
+          {showCaptions && liveCaption && (
+            <div
+              className={`absolute bottom-6 left-1/2 -translate-x-1/2 max-w-2xl px-5 py-2.5 rounded-2xl backdrop-blur-xl border text-center shadow-2xl animate-fade-in z-20 pointer-events-auto transition-all ${
+                liveCaption.isRemote
+                  ? 'bg-emerald-950/90 border-emerald-500/60 shadow-emerald-950/50'
+                  : 'bg-slate-900/90 border-amber-500/50 shadow-black/50'
+              }`}
+            >
+              <p className="text-xs text-slate-200 flex items-center justify-center gap-2 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1.5 font-bold px-2.5 py-0.5 rounded-xl text-[11px] ${
+                    liveCaption.isRemote
+                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                      : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  }`}
+                >
+                  <span className="relative flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-current opacity-75" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-current" />
+                  </span>
+                  <span>{liveCaption.speaker}</span>
+                  <span className="text-[9px] font-normal opacity-80">
+                    {liveCaption.isRemote ? '(Đối tác)' : '(Bạn)'}
+                  </span>
+                </span>
+                <span className="leading-relaxed">{liveCaption.text}</span>
+              </p>
             </div>
           )}
         </main>
@@ -406,6 +653,14 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                         <div>
                           <div className="text-xs font-bold text-white flex items-center gap-1.5">
                             <span>{p.name}</span>
+                            {liveCaption &&
+                              ((p.isSelf && !liveCaption.isRemote) ||
+                                (!p.isSelf && liveCaption.isRemote)) && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-[9px] text-emerald-300 border border-emerald-500/30 flex items-center gap-1 animate-pulse">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                  <span>Đang nói...</span>
+                                </span>
+                              )}
                           </div>
                           <div className="text-[11px] text-slate-400">{p.role}</div>
                         </div>
@@ -426,21 +681,50 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
                       </div>
                     </div>
                   ))}
+
+                  {/* Trợ lý AI Secretary luôn đồng hành */}
+                  <div className="flex items-center justify-between p-3 rounded-2xl bg-indigo-950/40 border border-indigo-500/30">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-bold text-xs flex items-center justify-center">
+                        <Bot className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                          <span>AI SmartMeet Secretary</span>
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-mono">
+                            BOT
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-indigo-300">Đang ghi chép & Tóm tắt</div>
+                      </div>
+                    </div>
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  </div>
                 </div>
               )}
 
               {/* 2. CHAT MESSAGES */}
               {activeSidePanel === 'chat' && (
                 <div className="space-y-3">
-                  {chatMessages.map((msg) => (
-                    <div key={msg.id} className="p-3 rounded-2xl bg-slate-800/70 border border-slate-700/50">
-                      <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
-                        <span className="font-bold text-blue-300">{msg.sender}</span>
-                        <span>{msg.time}</span>
-                      </div>
-                      <p className="text-xs text-slate-200 leading-relaxed">{msg.text}</p>
+                  {chatMessages.length === 0 ? (
+                    <div className="text-center py-10 px-4 text-slate-500">
+                      <MessageSquare className="w-8 h-8 mx-auto mb-2 opacity-30 text-slate-400" />
+                      <p className="text-xs font-medium text-slate-400">Chưa có tin nhắn nào</p>
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Gửi tin nhắn đầu tiên để bắt đầu trò chuyện trong phòng họp.
+                      </p>
                     </div>
-                  ))}
+                  ) : (
+                    chatMessages.map((msg) => (
+                      <div key={msg.id} className="p-3 rounded-2xl bg-slate-800/70 border border-slate-700/50">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400 mb-1">
+                          <span className="font-bold text-blue-300">{msg.sender}</span>
+                          <span>{msg.time}</span>
+                        </div>
+                        <p className="text-xs text-slate-200 leading-relaxed">{msg.text}</p>
+                      </div>
+                    ))
+                  )}
                 </div>
               )}
 
@@ -507,23 +791,23 @@ export default function MeetingRoomView({ onMeetingFinished, roomConfig, current
       </div>
 
       {/* ================= BOTTOM CONTROL BAR ================= */}
-      <footer className="h-20 bg-slate-900 border-t border-slate-800/80 px-6 flex items-center justify-between z-20 flex-shrink-0">
+      <footer className="h-20 bg-slate-900 border-t border-slate-800/80 px-6 flex items-center justify-between relative z-30 flex-shrink-0">
         {/* Left: AI Recording Quick Pill */}
         <div className="flex items-center gap-2">
           <button
             onClick={toggleRecording}
-            className={`px-3.5 py-2 rounded-2xl border text-xs font-semibold flex items-center gap-2 transition-colors ${
+            className={`px-3.5 py-2 rounded-2xl border text-xs font-bold flex items-center gap-2 transition-all whitespace-nowrap ${
               isRecording
-                ? 'bg-rose-950/60 border-rose-600/40 text-rose-300'
-                : 'bg-slate-800 border-slate-700 text-slate-400'
+                ? 'bg-rose-900/70 border-rose-500/60 text-rose-200 shadow-sm shadow-rose-900/40'
+                : 'bg-slate-700 border-slate-600 text-slate-100'
             }`}
           >
             <span
-              className={`w-2 h-2 rounded-full ${
-                isRecording ? 'bg-rose-500 animate-pulse' : 'bg-slate-500'
+              className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                isRecording ? 'bg-rose-400 animate-pulse' : 'bg-slate-400'
               }`}
             />
-            <span>{isRecording ? 'AI Secretary Thu âm' : 'Đã dừng thu'}</span>
+            <span className="leading-none">{isRecording ? 'AI Secretary Thu âm' : 'Đã dừng thu'}</span>
           </button>
         </div>
 
