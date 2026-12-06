@@ -1,4 +1,4 @@
-import { doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, updateDoc, collection, getDocs, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
 
 /**
@@ -30,6 +30,7 @@ export class LiveSpeechRecognizer {
     this.onTranscriptUpdateCallback = null;
     this.restartTimer = null;
     this.consecutiveErrors = 0;
+    this.pendingInterimText = '';
   }
 
   /**
@@ -81,6 +82,7 @@ export class LiveSpeechRecognizer {
 
           if (result.isFinal) {
             // Câu đã nói xong (Final Result)
+            this.pendingInterimText = '';
             if (text.length > 0) {
               const item = {
                 id: `tr-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
@@ -111,12 +113,15 @@ export class LiveSpeechRecognizer {
           }
         }
 
-        if (interimText && this.onCaptionCallback) {
-          this.onCaptionCallback({
-            speaker: this.currentSpeaker,
-            text: interimText.trim(),
-            isFinal: false,
-          });
+        if (interimText && interimText.trim()) {
+          this.pendingInterimText = interimText.trim();
+          if (this.onCaptionCallback) {
+            this.onCaptionCallback({
+              speaker: this.currentSpeaker,
+              text: this.pendingInterimText,
+              isFinal: false,
+            });
+          }
         }
       };
 
@@ -128,7 +133,7 @@ export class LiveSpeechRecognizer {
           this.isListening = false;
           return;
         }
-        if (event.error !== 'no-speech') {
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
           this.consecutiveErrors += 1;
           if (this.consecutiveErrors >= 3) {
             console.warn('[LiveSTT] Quá nhiều lỗi liên tiếp, tạm dừng nhận diện tự động.');
@@ -139,6 +144,7 @@ export class LiveSpeechRecognizer {
 
       // Tự động khởi động lại có độ trễ an toàn nếu bị dừng bất ngờ
       this.recognition.onend = () => {
+        this.flushPendingInterim();
         if (this.isListening) {
           if (this.restartTimer) clearTimeout(this.restartTimer);
           this.restartTimer = setTimeout(() => {
@@ -191,10 +197,35 @@ export class LiveSpeechRecognizer {
   }
 
   /**
+   * Chốt câu đang nói dở (interim) thành câu hoàn chỉnh để không bị mất khi chuyển tab hoặc kết thúc họp
+   */
+  flushPendingInterim() {
+    const pending = (this.pendingInterimText || '').trim();
+    if (!pending) return null;
+    this.pendingInterimText = '';
+    const item = {
+      id: `tr-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
+      speaker: this.currentSpeaker,
+      text: pending,
+      time: new Date().toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      timestamp: Date.now(),
+    };
+    this.transcriptHistory.push(item);
+    if (this.onTranscriptUpdateCallback) {
+      this.onTranscriptUpdateCallback([...this.transcriptHistory]);
+    }
+    return item;
+  }
+
+  /**
    * Dừng nhận diện và lấy toàn bộ bản ghi lời thoại
    */
   stop() {
     this.isListening = false;
+    this.flushPendingInterim();
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
@@ -634,10 +665,30 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
   };
 
   try {
+    // Hợp nhất thêm toàn bộ lời thoại đa bên đã đồng bộ trên calls/{meetingId}/transcripts
+    const mergedMap = new Map();
+    (transcript || []).forEach((it) => {
+      if (it?.id && it?.text) mergedMap.set(it.id, it);
+    });
+    try {
+      const syncedSnap = await getDocs(collection(db, 'calls', meetingId, 'transcripts'));
+      syncedSnap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d?.text && !mergedMap.has(docSnap.id)) {
+          mergedMap.set(docSnap.id, { id: docSnap.id, ...d });
+        }
+      });
+    } catch (syncErr) {
+      console.warn('[Firestore] Không thể đọc transcripts đồng bộ từ calls:', syncErr?.message || syncErr);
+    }
+    const mergedTranscript = Array.from(mergedMap.values()).sort(
+      (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
+    );
+
     // Trích xuất danh sách người tham gia thực tế từ danh sách lời thoại
     const activeSpeakers = Array.from(
       new Set(
-        (transcript || [])
+        mergedTranscript
           .map((t) => t.speaker)
           .filter((s) => s && s.trim().length > 0)
       )
@@ -654,7 +705,7 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
     const meetingRef = doc(db, 'meetings', meetingId);
     const meetingPayload = {
       summary: finalSummary,
-      transcript: transcript || [],
+      transcript: mergedTranscript,
       status: 'completed',
       summaryStatus: 'AI Minutes ready',
       hasAiSummary: true,
@@ -677,7 +728,7 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
     const detailsPayload = {
       meetingId,
       summary: finalSummary,
-      transcript: transcript || [],
+      transcript: mergedTranscript,
       status: 'completed',
       hasAiSummary: true,
       attendeesCount: totalParticipants,

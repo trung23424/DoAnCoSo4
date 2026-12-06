@@ -517,7 +517,14 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
   };
 
   if (onStageChange) onStageChange('Đang dọn tín hiệu cũ và khởi tạo phòng WebRTC...');
-  await Promise.all([clearSubcollection(offerCandidatesCol), clearSubcollection(answerCandidatesCol)]);
+  const joinRequestsCol = collection(db, 'calls', callId, 'joinRequests');
+  const transcriptsCol = collection(db, 'calls', callId, 'transcripts');
+  await Promise.all([
+    clearSubcollection(offerCandidatesCol),
+    clearSubcollection(answerCandidatesCol),
+    clearStaleJoinRequests(joinRequestsCol),
+    clearSubcollection(transcriptsCol),
+  ]);
 
   // Tạo Offer SDP
   const offerDescription = await pc.createOffer();
@@ -661,4 +668,180 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
 
   const { sendMessage, cleanup } = createSessionControls(pc, () => dataChannel, unsubscribers);
   return { pc, remoteStream, cleanup, sendMessage };
+}
+
+/**
+ * Dọn các yêu cầu xin vào cũ (đã duyệt/từ chối hoặc quá 2 phút) khi Host mở lại phòng
+ */
+async function clearStaleJoinRequests(joinRequestsCol) {
+  try {
+    const snap = await getDocs(joinRequestsCol);
+    if (snap.empty) return;
+    const now = Date.now();
+    const deletions = [];
+    snap.docs.forEach((d) => {
+      const data = d.data();
+      const reqMs = typeof data?.requestedAtMs === 'number' ? data.requestedAtMs : 0;
+      const isFreshPending = data?.status === 'pending' && now - reqMs < 120000;
+      if (!isFreshPending) {
+        deletions.push(deleteDoc(d.ref).catch(() => {}));
+      }
+    });
+    if (deletions.length > 0) {
+      await Promise.all(deletions);
+    }
+  } catch (err) {
+    console.warn('[WebRTC] Không thể dọn joinRequests cũ:', err?.message || err);
+  }
+}
+
+/**
+ * 6. WAITING ROOM (GUEST): Gửi yêu cầu xin vào phòng & lắng nghe quyết định của Chủ phòng
+ * @param {string} callId - Mã phòng họp
+ * @param {Object} user - Thông tin người xin tham gia
+ * @param {Object} callbacks - { onStatusChange, onError }
+ * @returns {Promise<{ requesterId: string, cancelRequest: Function, unsubscribe: Function }>}
+ */
+export async function requestJoinMeeting(callId, user = {}, callbacks = {}) {
+  const { onStatusChange, onError } = callbacks;
+  const requesterId =
+    user?.id ||
+    user?.uid ||
+    `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const requesterName = user?.name || user?.fullName || 'Khách mời';
+  const requesterEmail = user?.email || '';
+  const requesterAvatar =
+    user?.avatar ||
+    requesterName
+      .trim()
+      .split(' ')
+      .map((w) => w[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() ||
+    'KM';
+
+  const reqDocRef = doc(db, 'calls', callId, 'joinRequests', requesterId);
+
+  await setDoc(reqDocRef, {
+    uid: requesterId,
+    name: requesterName,
+    email: requesterEmail,
+    avatar: requesterAvatar,
+    status: 'pending',
+    requestedAtMs: Date.now(),
+    requestedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const unsubscribe = onSnapshot(
+    reqDocRef,
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      if (data?.status && onStatusChange) {
+        onStatusChange(data.status, data);
+      }
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  const cancelRequest = async () => {
+    try {
+      unsubscribe();
+    } catch (e) {}
+    try {
+      await deleteDoc(reqDocRef);
+    } catch (e) {}
+  };
+
+  return { requesterId, cancelRequest, unsubscribe };
+}
+
+/**
+ * 7. WAITING ROOM (HOST): Lắng nghe danh sách người đang xin vào phòng theo thời gian thực
+ */
+export function subscribeJoinRequests(callId, onRequestsChange, onError) {
+  if (!callId) return () => {};
+  const joinRequestsCol = collection(db, 'calls', callId, 'joinRequests');
+
+  return onSnapshot(
+    joinRequestsCol,
+    (snapshot) => {
+      const pendingList = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data?.status === 'pending') {
+          pendingList.push({
+            id: docSnap.id,
+            ...data,
+          });
+        }
+      });
+      pendingList.sort((a, b) => (a.requestedAtMs || 0) - (b.requestedAtMs || 0));
+      if (onRequestsChange) onRequestsChange(pendingList);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
+/**
+ * 8. WAITING ROOM (HOST): Duyệt ('approved') hoặc Từ chối ('rejected') yêu cầu xin vào phòng
+ */
+export async function respondJoinRequest(callId, requesterId, decision) {
+  if (!callId || !requesterId) return;
+  if (decision !== 'approved' && decision !== 'rejected') {
+    throw new Error(`Trạng thái duyệt không hợp lệ: ${decision}`);
+  }
+  const reqDocRef = doc(db, 'calls', callId, 'joinRequests', requesterId);
+  await updateDoc(reqDocRef, {
+    status: decision,
+    respondedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+}
+
+/**
+ * 9. ĐỒNG BỘ TRANSCRIPT 2 CHIỀU QUA FIRESTORE (Dự phòng song song cùng DataChannel)
+ */
+export async function publishTranscriptItem(callId, item) {
+  if (!callId || !item?.id || !item?.text) return;
+  try {
+    await setDoc(doc(db, 'calls', callId, 'transcripts', item.id), {
+      id: item.id,
+      speaker: item.speaker || 'Thành viên',
+      text: item.text,
+      time: item.time || '',
+      timestamp: item.timestamp || Date.now(),
+    });
+  } catch (err) {
+    console.warn('[TranscriptSync] Lỗi lưu câu thoại lên Firestore:', err?.message || err);
+  }
+}
+
+export function subscribeTranscriptItems(callId, onItemsChange) {
+  if (!callId) return () => {};
+  const transcriptsCol = collection(db, 'calls', callId, 'transcripts');
+
+  return onSnapshot(
+    transcriptsCol,
+    (snapshot) => {
+      const items = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d?.text) {
+          items.push({ id: docSnap.id, ...d });
+        }
+      });
+      items.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      if (onItemsChange) onItemsChange(items);
+    },
+    (err) => {
+      console.warn('[TranscriptSync] Lỗi lắng nghe transcript Firestore:', err?.message || err);
+    }
+  );
 }

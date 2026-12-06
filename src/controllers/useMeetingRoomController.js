@@ -8,6 +8,11 @@ import {
   createCallSession,
   joinCallSession,
   checkCallExists,
+  requestJoinMeeting,
+  subscribeJoinRequests,
+  respondJoinRequest,
+  publishTranscriptItem,
+  subscribeTranscriptItems,
 } from '../services/webrtcService';
 import meetingRecorder from '../services/audioRecorderService';
 import {
@@ -16,7 +21,41 @@ import {
   generateMeetingSummaryWithGemini,
   saveMeetingSummaryToFirestore,
 } from '../services/aiService';
-import { updateMeetingDurationInFirestore } from '../services/meetingsService';
+import {
+  updateMeetingDurationInFirestore,
+  getMeetingConfig,
+} from '../services/meetingsService';
+
+/**
+ * Âm báo nhẹ (Web Audio API) khi có thành viên xin vào phòng chờ
+ */
+function playJoinRequestChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    [880, 1174.66].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.26);
+    });
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 600);
+  } catch (e) {}
+}
 
 export default function useMeetingRoomController({
   onMeetingFinished,
@@ -52,6 +91,18 @@ export default function useMeetingRoomController({
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [recordedAudioData, setRecordedAudioData] = useState(null);
+
+  // Phòng chờ duyệt tham gia (Waiting Room - kiểu Google Meet)
+  const isHostUser = roomConfig?.isHost !== false;
+  const [joinApprovalStatus, setJoinApprovalStatus] = useState(() =>
+    roomConfig?.isHost === false ? 'checking' : 'not-required'
+  ); // 'not-required' | 'checking' | 'pending' | 'approved' | 'rejected'
+  const [joinRequestNonce, setJoinRequestNonce] = useState(0);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState([]);
+  const cancelJoinRequestRef = useRef(null);
+  const prevRequestCountRef = useRef(0);
+  const isApprovedToEnter =
+    joinApprovalStatus === 'not-required' || joinApprovalStatus === 'approved';
 
   const appendDebugLog = (message) => {
     const time = new Date().toLocaleTimeString('vi-VN', {
@@ -125,17 +176,203 @@ export default function useMeetingRoomController({
     }
   };
 
-  // Đồng hồ đếm thời gian họp
+  // LUỒNG PHÒNG CHỜ PHÍA KHÁCH (GUEST): Kiểm tra requireApproval & gửi yêu cầu xin vào phòng
   useEffect(() => {
+    if (!roomId || isHostUser) {
+      setJoinApprovalStatus('not-required');
+      return;
+    }
+
+    let isActive = true;
+    let latestStatus = 'checking';
+    let requestHandle = null;
+
+    async function initWaitingRoom() {
+      setJoinApprovalStatus('checking');
+      setConnectionStage('Đang kiểm tra thông tin phòng họp...');
+      appendDebugLog(`[WaitingRoom] Kiểm tra yêu cầu duyệt cho phòng ${roomId}`);
+
+      const meetingInfo = await getMeetingConfig(roomId);
+      if (!isActive) return;
+
+      if (meetingInfo.exists && meetingInfo.data?.title) {
+        setRoomTitle(meetingInfo.data.title);
+      }
+
+      if (meetingInfo.exists && meetingInfo.data?.isForceClosed) {
+        latestStatus = 'rejected';
+        setJoinApprovalStatus('rejected');
+        setConnectionStage('Cuộc họp đã bị đóng');
+        return;
+      }
+
+      const needsApproval = meetingInfo.exists
+        ? meetingInfo.data?.requireApproval !== false
+        : true;
+
+      if (!needsApproval) {
+        latestStatus = 'approved';
+        appendDebugLog('[WaitingRoom] Phòng tắt duyệt tự động -> vào phòng ngay');
+        setJoinApprovalStatus('approved');
+        return;
+      }
+
+      latestStatus = 'pending';
+      setJoinApprovalStatus('pending');
+      setConnectionStage('Đang chờ Chủ phòng xác nhận cho phép tham gia...');
+      appendDebugLog('[WaitingRoom] Đã gửi yêu cầu xin vào phòng, chờ Chủ phòng duyệt...');
+
+      try {
+        requestHandle = await requestJoinMeeting(roomId, currentUser, {
+          onStatusChange: (status) => {
+            if (!isActive) return;
+            latestStatus = status;
+            if (status === 'approved') {
+              appendDebugLog('[WaitingRoom] Chủ phòng đã CHẤP NHẬN -> bắt đầu kết nối P2P');
+              setJoinApprovalStatus('approved');
+            } else if (status === 'rejected') {
+              appendDebugLog('[WaitingRoom] Chủ phòng đã TỪ CHỐI yêu cầu tham gia');
+              setJoinApprovalStatus('rejected');
+              setConnectionStage('Chủ phòng đã từ chối yêu cầu tham gia');
+            } else {
+              setJoinApprovalStatus('pending');
+            }
+          },
+          onError: (err) => {
+            appendDebugLog(`[WaitingRoom] Lỗi lắng nghe duyệt: ${err?.message || err}`);
+          },
+        });
+        if (!isActive && requestHandle) {
+          requestHandle.cancelRequest();
+          return;
+        }
+        cancelJoinRequestRef.current = requestHandle.cancelRequest;
+      } catch (err) {
+        appendDebugLog(`[WaitingRoom] Lỗi gửi yêu cầu: ${err?.message || err}`);
+        // Nếu lỗi gửi phòng chờ không phải permission, báo cho user biết
+        if (isActive) {
+          setConnectionError(
+            `Không thể gửi yêu cầu tham gia phòng "${roomId}": ${err?.message || err}`
+          );
+        }
+      }
+    }
+
+    initWaitingRoom();
+
+    return () => {
+      isActive = false;
+      cancelJoinRequestRef.current = null;
+      if (requestHandle) {
+        if (latestStatus === 'pending' || latestStatus === 'checking') {
+          requestHandle.cancelRequest();
+        } else {
+          requestHandle.unsubscribe();
+        }
+      }
+    };
+  }, [roomId, isHostUser, joinRequestNonce]);
+
+  // LUỒNG PHÒNG CHỜ PHÍA CHỦ PHÒNG (HOST): Lắng nghe danh sách người đang xin vào phòng
+  useEffect(() => {
+    if (!roomId || !isHostUser) {
+      setPendingJoinRequests([]);
+      prevRequestCountRef.current = 0;
+      return;
+    }
+
+    const unsubscribe = subscribeJoinRequests(
+      roomId,
+      (list) => {
+        if (list.length > prevRequestCountRef.current) {
+          playJoinRequestChime();
+        }
+        prevRequestCountRef.current = list.length;
+        setPendingJoinRequests(list);
+      },
+      (err) => {
+        appendDebugLog(`[WaitingRoom Host] Lỗi đọc danh sách chờ: ${err?.message || err}`);
+      }
+    );
+
+    return () => unsubscribe && unsubscribe();
+  }, [roomId, isHostUser]);
+
+  const admitJoinRequest = async (requesterId) => {
+    try {
+      await respondJoinRequest(roomId, requesterId, 'approved');
+      appendDebugLog(`[WaitingRoom] Đã duyệt cho ${requesterId} vào phòng`);
+    } catch (err) {
+      console.warn('[WaitingRoom] Lỗi khi duyệt thành viên:', err);
+    }
+  };
+
+  const rejectJoinRequest = async (requesterId) => {
+    try {
+      await respondJoinRequest(roomId, requesterId, 'rejected');
+      appendDebugLog(`[WaitingRoom] Đã từ chối ${requesterId}`);
+    } catch (err) {
+      console.warn('[WaitingRoom] Lỗi khi từ chối thành viên:', err);
+    }
+  };
+
+  const cancelJoinRequest = async () => {
+    if (cancelJoinRequestRef.current) {
+      await cancelJoinRequestRef.current();
+      cancelJoinRequestRef.current = null;
+    }
+  };
+
+  const retryJoinRequest = () => {
+    setConnectionError(null);
+    setJoinRequestNonce((n) => n + 1);
+  };
+
+  // Đồng bộ Transcript 2 chiều qua Firestore (dự phòng song song cùng DataChannel)
+  useEffect(() => {
+    if (!roomId || !isApprovedToEnter) return;
+    const unsubscribe = subscribeTranscriptItems(roomId, (remoteItems) => {
+      if (!Array.isArray(remoteItems) || remoteItems.length === 0) return;
+      setLiveTranscript((prev) => {
+        const mergedMap = new Map();
+        prev.forEach((it) => {
+          if (it?.id) mergedMap.set(it.id, it);
+        });
+        remoteItems.forEach((it) => {
+          if (it?.id && !mergedMap.has(it.id)) {
+            mergedMap.set(it.id, it);
+          }
+        });
+        const merged = Array.from(mergedMap.values());
+        merged.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        return merged;
+      });
+    });
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, [roomId, isApprovedToEnter]);
+
+  // Reset bộ nhớ tạm của LiveSTT khi rời phòng để tránh lẫn câu thoại sang cuộc họp sau
+  useEffect(() => {
+    return () => {
+      liveSpeechRecognizer.reset();
+    };
+  }, [roomId]);
+
+  // Đồng hồ đếm thời gian họp (chỉ chạy khi đã được vào phòng)
+  useEffect(() => {
+    if (!isApprovedToEnter) return;
     const timer = setInterval(() => {
       setSeconds((prev) => prev + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [isApprovedToEnter]);
 
-  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (chỉ bật SAU KHI đã mở MediaStream để không xung đột xin quyền Mic)
+  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (chỉ bật SAU KHI đã được duyệt & mở MediaStream)
   useEffect(() => {
     const mediaReady =
+      isApprovedToEnter &&
       connectionStatus !== 'idle' &&
       connectionStatus !== 'requesting-media' &&
       localStream &&
@@ -177,13 +414,14 @@ export default function useMeetingRoomController({
               return [...prev, latestItem];
             });
 
-            // Đồng bộ câu thoại hoàn chỉnh sang đối tác
+            // Đồng bộ câu thoại hoàn chỉnh sang đối tác qua DataChannel + Firestore
             if (sendP2PDataRef.current) {
               sendP2PDataRef.current({
                 type: 'final-transcript-item',
                 item: latestItem,
               });
             }
+            publishTranscriptItem(roomId, latestItem);
           }
         },
       });
@@ -196,10 +434,11 @@ export default function useMeetingRoomController({
       liveSpeechRecognizer.stop();
       if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
     };
-  }, [showCaptions, isMicOn, currentUser, connectionStatus, localStream]);
+  }, [showCaptions, isMicOn, currentUser, connectionStatus, localStream, isApprovedToEnter]);
 
-  // Khởi tạo luồng WebRTC P2P thật khi vào phòng
+  // Khởi tạo luồng WebRTC P2P thật khi vào phòng (chỉ chạy khi đã được phép vào phòng)
   useEffect(() => {
+    if (!isApprovedToEnter) return;
     let isMounted = true;
     let startTimer = null;
 
@@ -408,7 +647,7 @@ export default function useMeetingRoomController({
         screenTrackRef.current.stop();
       }
     };
-  }, [roomId, retryNonce]);
+  }, [roomId, retryNonce, isApprovedToEnter]);
 
   // Format giây thành mm:ss
   const formattedTime = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(
@@ -554,8 +793,17 @@ export default function useMeetingRoomController({
 
     setChatMessages((prev) => [...prev, newMsg]);
 
-    // Lưu vào bản ghi hội thoại của AI
-    liveSpeechRecognizer.addManualTranscript(senderName, inputChat.trim());
+    // Lưu vào bản ghi hội thoại của AI & đồng bộ sang đối tác
+    const manualItem = liveSpeechRecognizer.addManualTranscript(senderName, inputChat.trim());
+    if (manualItem) {
+      if (sendP2PDataRef.current) {
+        sendP2PDataRef.current({
+          type: 'final-transcript-item',
+          item: manualItem,
+        });
+      }
+      publishTranscriptItem(roomId, manualItem);
+    }
     setInputChat('');
   };
 
@@ -570,8 +818,13 @@ export default function useMeetingRoomController({
       console.warn('[AudioRecorder] Lỗi dừng thu âm:', recErr);
     }
 
-    // 2. Dừng nhận diện giọng nói & thu thập toàn bộ Transcript
+    // 2. Dừng nhận diện giọng nói (tự chốt câu đang nói dở) & đồng bộ lên Firestore
     const finalTranscripts = liveSpeechRecognizer.stop();
+    if (Array.isArray(finalTranscripts) && finalTranscripts.length > 0) {
+      finalTranscripts.forEach((item) => {
+        publishTranscriptItem(roomId, item);
+      });
+    }
 
     // Tính toán thời lượng thực tế của cuộc họp
     const actualSeconds = Math.max(
@@ -606,22 +859,34 @@ export default function useMeetingRoomController({
       setAiStep(2); // Bước 2: OpenAI Whisper STT xử lý lời thoại tiếng Việt
 
       const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
-      // Ưu tiên toàn bộ danh sách hội thoại đa bên đã được đồng bộ thời gian thực
-      const fallbackList = liveTranscript.length > 0 ? liveTranscript : finalTranscripts;
-      let transcriptsToProcess = fallbackList;
-
-      try {
-        console.log('[MeetingRoom] Đang đưa file ghi âm vào pipeline OpenAI Whisper STT...');
-        const whisperResult = await transcribeAudioWithWhisper(audioResult?.blob, {
-          speakerName,
-          fallbackTranscripts: fallbackList,
-        });
-
-        if (Array.isArray(whisperResult) && whisperResult.length > 0) {
-          transcriptsToProcess = whisperResult;
+      // Hợp nhất toàn bộ transcript đã đồng bộ 2 bên (DataChannel + Firestore + Local LiveSTT)
+      const mergedMap = new Map();
+      [...liveTranscript, ...finalTranscripts].forEach((it) => {
+        if (it?.id && it?.text) {
+          mergedMap.set(it.id, it);
         }
-      } catch (whisperErr) {
-        console.warn('[MeetingRoom] Lỗi gọi Whisper STT, sử dụng fallback Live STT:', whisperErr);
+      });
+      const mergedLiveTranscript = Array.from(mergedMap.values()).sort(
+        (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
+      );
+      let transcriptsToProcess = mergedLiveTranscript;
+
+      // Chỉ gọi Whisper STT nếu LiveSTT 2 bên chưa thu được câu thoại nào
+      // (Tránh Whisper gán toàn bộ câu nói của 2 người thành 1 tên người nói duy nhất)
+      if (transcriptsToProcess.length === 0) {
+        try {
+          console.log('[MeetingRoom] LiveSTT trống, đưa file ghi âm vào OpenAI Whisper STT...');
+          const whisperResult = await transcribeAudioWithWhisper(audioResult?.blob, {
+            speakerName,
+            fallbackTranscripts: mergedLiveTranscript,
+          });
+
+          if (Array.isArray(whisperResult) && whisperResult.length > 0) {
+            transcriptsToProcess = whisperResult;
+          }
+        } catch (whisperErr) {
+          console.warn('[MeetingRoom] Lỗi gọi Whisper STT:', whisperErr);
+        }
       }
 
       setAiStep(3); // Bước 3: Google Gemini 1.5 Tóm tắt & Action Items
@@ -806,6 +1071,13 @@ export default function useMeetingRoomController({
     debugLogs,
     isPeerConnected,
     recordedAudioData,
+    isHostUser,
+    joinApprovalStatus,
+    pendingJoinRequests,
+    admitJoinRequest,
+    rejectJoinRequest,
+    cancelJoinRequest,
+    retryJoinRequest,
     toggleMic,
     toggleCam,
     toggleScreenShare,

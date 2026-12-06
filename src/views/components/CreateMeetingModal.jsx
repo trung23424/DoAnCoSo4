@@ -30,6 +30,7 @@ export default function CreateMeetingModal({ isOpen, onClose, onConfirm }) {
   const [roomId, setRoomId] = useState(generateRoomId);
   const [language, setLanguage] = useState('vi'); // 'vi' | 'en'
   const [autoRecord, setAutoRecord] = useState(true);
+  const [requireApproval, setRequireApproval] = useState(true);
   const [initialMic, setInitialMic] = useState(true);
   const [initialCam, setInitialCam] = useState(true);
 
@@ -50,6 +51,7 @@ export default function CreateMeetingModal({ isOpen, onClose, onConfirm }) {
         roomId,
         language,
         autoRecord,
+        requireApproval,
         initialMic,
         initialCam,
       });
@@ -218,6 +220,28 @@ export default function CreateMeetingModal({ isOpen, onClose, onConfirm }) {
                 <span>{initialCam ? 'Camera: Bật' : 'Camera: Tắt'}</span>
               </button>
             </div>
+          </div>
+
+          {/* 5. Kiểm soát phòng chờ (Google Meet style) */}
+          <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="w-4 h-4 text-emerald-600 mt-0.5 flex-shrink-0" />
+              <div>
+                <p className="text-xs font-bold text-slate-800">Phòng chờ duyệt tham gia</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Chủ phòng phải bấm xác nhận cho phép thì khách mới vào được cuộc họp
+                </p>
+              </div>
+            </div>
+            <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
+              <input
+                type="checkbox"
+                checked={requireApproval}
+                onChange={(e) => setRequireApproval(e.target.checked)}
+                className="sr-only peer"
+              />
+              <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600" />
+            </label>
           </div>
 
           {/* Security Tag */}

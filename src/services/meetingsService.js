@@ -104,6 +104,23 @@ export const createMeetingInFirestore = async (config, currentUser) => {
 };
 
 /**
+ * Lấy cấu hình phòng họp từ Firestore để kiểm tra quyền Chủ phòng và chế độ Phòng chờ
+ */
+export const getMeetingConfig = async (meetingId) => {
+  if (!meetingId) return { exists: false, data: null };
+  try {
+    const snap = await getDoc(doc(db, 'meetings', meetingId));
+    return {
+      exists: snap.exists(),
+      data: snap.exists() ? snap.data() : null,
+    };
+  } catch (err) {
+    console.warn('[MeetingsService] Lỗi đọc cấu hình phòng:', err);
+    return { exists: false, data: null };
+  }
+};
+
+/**
  * 2. Lắng nghe danh sách cuộc họp CÁ NHÂN theo thời gian thực (onSnapshot)
  * Luôn lọc theo hostId === currentUser.id — đảm bảo Data Isolation
  * Dùng cho: Meeting History cá nhân & Dashboard Home

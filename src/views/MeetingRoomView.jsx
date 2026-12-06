@@ -26,6 +26,9 @@ import {
   RefreshCw,
   Terminal,
   ArrowLeft,
+  Clock,
+  UserCheck,
+  UserX,
 } from 'lucide-react';
 
 /**
@@ -161,6 +164,12 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
     candidateTypes,
     debugLogs,
     isPeerConnected,
+    joinApprovalStatus,
+    pendingJoinRequests,
+    admitJoinRequest,
+    rejectJoinRequest,
+    cancelJoinRequest,
+    retryJoinRequest,
     toggleMic,
     toggleCam,
     toggleScreenShare,
@@ -218,6 +227,136 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   };
+
+  const handleCancelWaitingAndExit = async () => {
+    await cancelJoinRequest();
+    if (onExitRoom) {
+      onExitRoom();
+    }
+  };
+
+  // Màn hình SẢNH CHỜ (Waiting Room) dành cho Khách khi chưa được Chủ phòng duyệt
+  if (
+    joinApprovalStatus === 'checking' ||
+    joinApprovalStatus === 'pending' ||
+    joinApprovalStatus === 'rejected'
+  ) {
+    const guestName = currentUser?.name || currentUser?.fullName || 'Khách mời';
+    const guestInitials =
+      currentUser?.avatar ||
+      guestName
+        .trim()
+        .split(' ')
+        .map((w) => w[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase() ||
+      'KM';
+
+    return (
+      <div className="h-screen w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden font-sans select-none">
+        <header className="h-16 px-4 md:px-6 bg-slate-900/90 backdrop-blur-md border-b border-slate-800/80 flex items-center justify-between gap-3 flex-shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-blue-800/90 text-white flex items-center justify-center shadow-md shadow-blue-800/30 flex-shrink-0">
+              <Sparkles className="w-4 h-4 text-amber-300" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-white truncate">{roomTitle}</h1>
+              <div className="text-[11px] font-mono text-slate-400">Mã phòng: {roomId}</div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <span className="hidden sm:inline">Phòng chờ bảo mật E2EE</span>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-slate-900/95 border border-slate-800 rounded-3xl p-8 text-center space-y-6 shadow-2xl animate-scale-up">
+            {joinApprovalStatus === 'rejected' ? (
+              <>
+                <div className="w-16 h-16 rounded-3xl bg-rose-500/15 border border-rose-500/40 text-rose-400 flex items-center justify-center mx-auto">
+                  <UserX className="w-8 h-8" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="text-lg font-extrabold text-white">
+                    Yêu cầu tham gia bị từ chối
+                  </h2>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Chủ phòng không cho phép bạn tham gia cuộc họp{' '}
+                    <span className="font-mono text-slate-200">{roomId}</span> hoặc cuộc họp đã kết
+                    thúc.
+                  </p>
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5 pt-2">
+                  <button
+                    onClick={retryJoinRequest}
+                    className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Xin tham gia lại</span>
+                  </button>
+                  {onExitRoom && (
+                    <button
+                      onClick={handleCancelWaitingAndExit}
+                      className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Quay về trang chủ</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                  <span className="absolute inset-0 rounded-full bg-blue-500/20 animate-ping" />
+                  <div className="relative w-20 h-20 rounded-full bg-gradient-to-tr from-blue-700 to-indigo-600 text-white font-extrabold text-xl flex items-center justify-center border-2 border-blue-400/40 shadow-xl">
+                    {guestInitials}
+                  </div>
+                  <div className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center text-amber-400 shadow">
+                    <Clock className="w-3.5 h-3.5 animate-pulse" />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <h2 className="text-lg font-extrabold text-white">
+                    {joinApprovalStatus === 'checking'
+                      ? 'Đang kiểm tra phòng họp...'
+                      : 'Đang xin tham gia cuộc họp'}
+                  </h2>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {joinApprovalStatus === 'checking'
+                      ? `Đang kết nối tới phòng ${roomId}...`
+                      : `Chủ phòng sẽ thấy yêu cầu từ "${guestName}". Bạn sẽ tự động vào phòng ngay khi Chủ phòng bấm Cho phép.`}
+                  </p>
+                </div>
+
+                {connectionError && (
+                  <div className="p-3 rounded-2xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-300 text-left">
+                    {connectionError}
+                  </div>
+                )}
+
+                <div className="pt-2 flex flex-col gap-2">
+                  {onExitRoom && (
+                    <button
+                      onClick={handleCancelWaitingAndExit}
+                      className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>Hủy yêu cầu & Quay lại</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="h-screen w-screen bg-slate-950 text-slate-100 flex flex-col overflow-hidden font-sans select-none relative">
@@ -287,10 +426,15 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
 
           <button
             onClick={() => toggleSidePanel('participants')}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 transition-colors whitespace-nowrap cursor-pointer relative"
           >
             <Users className="w-3.5 h-3.5 text-blue-400" />
             <span>{participants.length} người</span>
+            {pendingJoinRequests.length > 0 && (
+              <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-amber-500 text-slate-950 font-extrabold text-[10px] animate-pulse">
+                +{pendingJoinRequests.length}
+              </span>
+            )}
           </button>
         </div>
       </header>
@@ -299,6 +443,57 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
       <div className="flex-1 flex overflow-hidden relative">
         {/* VIDEO GRID AREA */}
         <main className="flex-1 p-4 md:p-6 flex flex-col justify-between overflow-hidden relative">
+          {/* Thông báo nổi cho Chủ phòng khi có người xin vào phòng (Google Meet Admit/Deny) */}
+          {pendingJoinRequests.length > 0 && (
+            <div className="absolute top-6 right-6 z-30 flex flex-col gap-2.5 w-80 max-w-[90vw] pointer-events-auto animate-fade-in">
+              {pendingJoinRequests.slice(0, 3).map((req) => (
+                <div
+                  key={req.id}
+                  className="p-3.5 rounded-2xl bg-slate-900/95 backdrop-blur-xl border border-amber-500/50 shadow-2xl shadow-black/70 space-y-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-bold text-xs flex items-center justify-center flex-shrink-0 shadow">
+                      {req.avatar || 'KM'}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-white truncate">{req.name}</p>
+                      <p className="text-[11px] text-amber-300 font-medium">
+                        Muốn tham gia cuộc họp này
+                      </p>
+                      {req.email && (
+                        <p className="text-[10px] text-slate-400 truncate">{req.email}</p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => rejectJoinRequest(req.id)}
+                      className="py-1.5 px-3 rounded-xl bg-slate-800 hover:bg-rose-600/20 hover:text-rose-300 border border-slate-700 hover:border-rose-500/40 text-slate-300 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <UserX className="w-3.5 h-3.5" />
+                      <span>Từ chối</span>
+                    </button>
+                    <button
+                      onClick={() => admitJoinRequest(req.id)}
+                      className="py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-md shadow-emerald-600/20 transition-colors cursor-pointer"
+                    >
+                      <UserCheck className="w-3.5 h-3.5" />
+                      <span>Cho vào</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {pendingJoinRequests.length > 3 && (
+                <button
+                  onClick={() => toggleSidePanel('participants')}
+                  className="px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 text-[11px] text-amber-300 font-semibold text-center cursor-pointer hover:bg-slate-800"
+                >
+                  +{pendingJoinRequests.length - 3} yêu cầu khác trong Phòng chờ...
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Floating Status / Error / Invite Banner khi chưa có đối tác tham gia */}
           {!isPeerConnected && (
             <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 max-w-[95%] animate-fade-in pointer-events-auto">
@@ -717,6 +912,49 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
               {/* 1. PARTICIPANTS LIST */}
               {activeSidePanel === 'participants' && (
                 <div className="space-y-2.5">
+                  {pendingJoinRequests.length > 0 && (
+                    <div className="p-3 rounded-2xl bg-amber-950/30 border border-amber-500/40 space-y-2.5 mb-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+                        <span className="flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5" />
+                          <span>Đang chờ duyệt ({pendingJoinRequests.length})</span>
+                        </span>
+                      </div>
+                      {pendingJoinRequests.map((req) => (
+                        <div
+                          key={req.id}
+                          className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-2"
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-8 h-8 rounded-lg bg-blue-800 text-white font-bold text-[11px] flex items-center justify-center flex-shrink-0">
+                              {req.avatar || 'KM'}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white truncate">{req.name}</div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {req.email || 'Khách mời'}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              onClick={() => rejectJoinRequest(req.id)}
+                              className="py-1 rounded-lg bg-slate-800 hover:bg-rose-600/20 text-slate-300 hover:text-rose-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Từ chối
+                            </button>
+                            <button
+                              onClick={() => admitJoinRequest(req.id)}
+                              className="py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                            >
+                              Cho vào
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
                   {participants.map((p) => (
                     <div
                       key={p.id}
@@ -1011,13 +1249,18 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
           <button
             onClick={() => toggleSidePanel('participants')}
             title="Danh sách người tham gia"
-            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-colors ${
+            className={`w-11 h-11 rounded-2xl flex items-center justify-center transition-colors relative ${
               activeSidePanel === 'participants'
                 ? 'bg-blue-600 text-white'
                 : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
             }`}
           >
             <Users className="w-4 h-4" />
+            {pendingJoinRequests.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-500 text-slate-950 font-extrabold text-[10px] flex items-center justify-center ring-2 ring-slate-900">
+                {pendingJoinRequests.length}
+              </span>
+            )}
           </button>
         </div>
       </footer>
