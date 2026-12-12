@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, collection, getDocs, onSnapshot } from 'firebase/firestore';
 import { db } from '../services/firebase';
 import meetingRoomData from '../models/meetingRoomMock.json';
 import {
@@ -866,6 +866,17 @@ export default function useMeetingRoomController({
           mergedMap.set(it.id, it);
         }
       });
+      try {
+        const syncedSnap = await getDocs(collection(db, 'calls', roomId, 'transcripts'));
+        syncedSnap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d?.text && !mergedMap.has(docSnap.id)) {
+            mergedMap.set(docSnap.id, { id: docSnap.id, ...d });
+          }
+        });
+      } catch (syncErr) {
+        console.warn('[MeetingRoom] Không thể đọc thêm transcripts từ Firestore:', syncErr?.message || syncErr);
+      }
       const mergedLiveTranscript = Array.from(mergedMap.values()).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
       );
@@ -889,19 +900,22 @@ export default function useMeetingRoomController({
         }
       }
 
-      setAiStep(3); // Bước 3: Google Gemini 1.5 Tóm tắt & Action Items
+      setAiStep(3); // Bước 3: Google Gemini Tóm tắt & Action Items
 
       try {
-        // Gọi AI Gemini tóm tắt biên bản
+        // Gọi AI Gemini tóm tắt biên bản (kèm keyPoints, decisions, actionItems, aiModel)
         const aiSummary = await generateMeetingSummaryWithGemini(transcriptsToProcess, {
           meetingTitle: roomTitle,
           hostName: speakerName,
         });
 
-        // Lưu biên bản thông minh vào Cloud Firestore kèm thời lượng thực tế
+        // Lưu biên bản thông minh vào Cloud Firestore kèm thời lượng thực tế & model AI đã dùng
         await saveMeetingSummaryToFirestore(roomId, aiSummary, transcriptsToProcess, {
           duration: finalFormattedTime,
           durationSeconds: actualSeconds,
+          hostName: isHostUser ? speakerName : undefined,
+          aiModel: aiSummary?.aiModel,
+          aiProvider: aiSummary?.aiProvider,
         });
 
         setTimeout(() => {

@@ -2,6 +2,10 @@ import { useState, useMemo, useEffect, useRef } from 'react';
 import meetingDetailsMock from '../models/meetingDetailsMock.json';
 import { getMeetingDetailsFromFirestore } from '../services/meetingsService';
 import { exportMeetingToWord, exportMeetingToPDF } from '../services/exportService';
+import {
+  generateMeetingSummaryWithGemini,
+  saveMeetingSummaryToFirestore,
+} from '../services/aiService';
 
 export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', audioResult = null) {
   // Lấy dữ liệu file âm thanh thật (kể cả khi vừa ghi xong hoặc lưu tạm trong phiên)
@@ -30,6 +34,8 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
   const [copied, setCopied] = useState(false);
   const [currentSeconds, setCurrentSeconds] = useState(0);
+  const [isRegeneratingAI, setIsRegeneratingAI] = useState(false);
+  const [aiRegenerateError, setAiRegenerateError] = useState(null);
 
   // Xác định tổng thời lượng âm thanh (giây)
   const totalDurationSeconds = useMemo(() => {
@@ -122,20 +128,29 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
           const hostName = firestoreDetails.host || 'Thành viên VKU';
           const hostInitial = hostName.trim().split(' ').slice(-1)[0][0] || 'H';
 
+          const realAttendees =
+            Array.isArray(firestoreDetails.attendees) && firestoreDetails.attendees.length > 0
+              ? firestoreDetails.attendees
+              : [
+                  {
+                    name: hostName,
+                    avatar: hostInitial.toUpperCase(),
+                    role: 'Chủ trì cuộc họp',
+                  },
+                ];
+          const realLlmModel =
+            firestoreDetails.aiModel ||
+            firestoreDetails.summary?.aiModel ||
+            'Google Gemini';
+
           const formatted = {
             id: firestoreDetails.meetingId || meetingId,
             title: firestoreDetails.title || 'Cuộc họp trực tuyến',
             date: firestoreDetails.date || 'Hôm nay',
             time: 'Vừa hoàn thành',
-            duration: '35 phút',
+            duration: firestoreDetails.duration || '35 phút',
             host: hostName,
-            attendees: [
-              {
-                name: hostName,
-                avatar: hostInitial.toUpperCase(),
-                role: 'Chủ trì cuộc họp',
-              },
-            ],
+            attendees: realAttendees,
             aiSummary: {
               overview:
                 firestoreDetails.summary?.executive ||
@@ -154,6 +169,7 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
                     ],
               decisions: firestoreDetails.summary?.decisions || [],
               actionItems: firestoreDetails.summary?.actionItems || [],
+              aiModel: realLlmModel,
             },
             transcript:
               firestoreDetails.transcript && firestoreDetails.transcript.length > 0
@@ -169,8 +185,8 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
             metrics: {
               wordCount: 1420,
               accuracy: '98.4%',
-              whisperModel: 'Whisper large-v3',
-              llmModel: 'Google Gemini 1.5 Pro',
+              whisperModel: 'OpenAI Whisper / Live STT',
+              llmModel: realLlmModel,
             },
           };
 
@@ -336,6 +352,56 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     exportMeetingToWord(fullData);
   };
 
+  // Tạo lại tóm tắt AI (Google Gemini / LLM dự phòng) từ Transcript hiện có
+  const handleRegenerateSummary = async () => {
+    if (isRegeneratingAI || !meetingData) return;
+    setIsRegeneratingAI(true);
+    setAiRegenerateError(null);
+    try {
+      const targetId = meetingData.id || meetingId;
+      const transcriptList = Array.isArray(meetingData.transcript) ? meetingData.transcript : [];
+      const hostName = meetingData.host || 'Thành viên VKU';
+
+      const aiSummary = await generateMeetingSummaryWithGemini(transcriptList, {
+        meetingTitle: meetingData.title || 'Cuộc họp trực tuyến',
+        hostName,
+      });
+
+      await saveMeetingSummaryToFirestore(targetId, aiSummary, transcriptList, {
+        hostName,
+        aiModel: aiSummary?.aiModel,
+        aiProvider: aiSummary?.aiProvider,
+      });
+
+      setMeetingData((prev) =>
+        prev
+          ? {
+              ...prev,
+              aiSummary: {
+                overview: aiSummary.executive,
+                executive: aiSummary.executive,
+                keyPoints: aiSummary.keyPoints || prev.aiSummary?.keyPoints || [],
+                decisions: aiSummary.decisions || [],
+                actionItems: aiSummary.actionItems || [],
+                aiModel: aiSummary.aiModel || 'Google Gemini',
+              },
+              metrics: {
+                ...(prev.metrics || {}),
+                llmModel: aiSummary.aiModel || 'Google Gemini',
+              },
+            }
+          : prev
+      );
+      setActionItems(aiSummary.actionItems || []);
+      setActiveTab('summary');
+    } catch (err) {
+      console.warn('[MeetingDetails] Lỗi tạo lại tóm tắt AI:', err);
+      setAiRegenerateError(err?.message || 'Không thể tạo lại tóm tắt AI lúc này.');
+    } finally {
+      setIsRegeneratingAI(false);
+    }
+  };
+
   return {
     meeting: meetingData,
     meetingData,
@@ -357,6 +423,9 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     playbackSpeed,
     cyclePlaybackSpeed,
     copied,
+    isRegeneratingAI,
+    aiRegenerateError,
+    handleRegenerateSummary,
     handleCopySummary,
     handleExportPDF,
     handleExportWord,

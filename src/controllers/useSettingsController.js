@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 import defaultSettings from '../models/settingsMock.json';
 import { updateUserProfileInFirestore } from '../services/authService';
+import { DEFAULT_SUMMARY_PROMPT } from '../services/aiService';
 
 export default function useSettingsController(currentUser, onUpdateUser) {
   const [activeTab, setActiveTab] = useState('ai'); // 'ai' | 'webrtc' | 'devices' | 'profile'
@@ -9,12 +10,12 @@ export default function useSettingsController(currentUser, onUpdateUser) {
   const [whisperModel, setWhisperModel] = useState(defaultSettings.ai.whisperModel);
   const [aiProvider, setAiProvider] = useState(defaultSettings.ai.aiProvider);
   const [geminiApiKey, setGeminiApiKey] = useState(() => {
-    return (
-      (typeof localStorage !== 'undefined' &&
-        localStorage.getItem('ai_smartmeet_gemini_key')) ||
-      defaultSettings.ai.geminiApiKey ||
-      ''
-    );
+    const saved =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('ai_smartmeet_gemini_key')
+        : '';
+    if (saved && !saved.toLowerCase().includes('sample')) return saved;
+    return (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) || '';
   });
   const [openaiApiKey, setOpenaiApiKey] = useState(() => {
     return (
@@ -25,7 +26,17 @@ export default function useSettingsController(currentUser, onUpdateUser) {
   });
   const [showApiKey, setShowApiKey] = useState(false);
   const [showOpenaiKey, setShowOpenaiKey] = useState(false);
-  const [systemPrompt, setSystemPrompt] = useState(defaultSettings.ai.systemPrompt);
+  const [systemPrompt, setSystemPrompt] = useState(() => {
+    try {
+      const saved =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem('ai_smartmeet_system_prompt')
+          : '';
+      return (saved && saved.trim()) || DEFAULT_SUMMARY_PROMPT;
+    } catch (e) {
+      return DEFAULT_SUMMARY_PROMPT;
+    }
+  });
   const [autoRecording, setAutoRecording] = useState(defaultSettings.ai.autoRecording);
 
   // WebRTC Settings State
@@ -374,21 +385,31 @@ export default function useSettingsController(currentUser, onUpdateUser) {
 
   // Khôi phục Prompt mặc định
   const handleResetPrompt = () => {
-    setSystemPrompt(defaultSettings.ai.systemPrompt);
+    setSystemPrompt(DEFAULT_SUMMARY_PROMPT);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem('ai_smartmeet_system_prompt');
+      }
+    } catch (e) {}
   };
 
-  // Lưu cài đặt (API Keys vào LocalStorage, Profile vào LocalStorage + Cloud Firestore)
+  // Lưu cài đặt (API Keys & System Prompt vào LocalStorage, Profile vào LocalStorage + Cloud Firestore)
   const handleSaveSettings = async (e) => {
     e?.preventDefault();
     if (isSaving) return;
 
     setIsSaving(true);
 
-    // 1. Lưu API Keys vào localStorage
+    // 1. Lưu API Keys & System Prompt vào localStorage
     try {
       if (typeof localStorage !== 'undefined') {
         if (geminiApiKey) localStorage.setItem('ai_smartmeet_gemini_key', geminiApiKey.trim());
         if (openaiApiKey) localStorage.setItem('ai_smartmeet_openai_key', openaiApiKey.trim());
+        if (systemPrompt && systemPrompt.trim()) {
+          localStorage.setItem('ai_smartmeet_system_prompt', systemPrompt.trim());
+        } else {
+          localStorage.removeItem('ai_smartmeet_system_prompt');
+        }
       }
     } catch (lsErr) {
       console.warn('Lỗi lưu LocalStorage API keys:', lsErr);

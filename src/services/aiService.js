@@ -14,8 +14,21 @@ import { db } from './firebase';
  * 6. Lưu trực tiếp biên bản họp thông minh vào Google Cloud Firestore
  */
 
-// Key dự phòng cho môi trường phát triển & học tập
-const DEFAULT_GEMINI_MODEL = 'gemini-1.5-flash';
+// Danh sách model Gemini ưu tiên thử lần lượt (nhanh & ổn định -> dự phòng)
+const GEMINI_MODELS = [
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+];
+
+// Prompt mặc định dùng chung giữa aiService và màn hình Cài đặt (Settings)
+export const DEFAULT_SUMMARY_PROMPT = `Bạn là Trợ lý AI Thư ký phòng họp thông minh (AI SmartMeet) cho sinh viên và giảng viên Trường Đại học CNTT & Truyền thông Việt - Hàn (VKU).
+Hãy phân tích toàn bộ nội dung đối thoại đa người bằng tiếng Việt rõ ràng, súc tích gồm 4 phần chuẩn mực:
+1. Tóm tắt tổng quan (Executive Summary): 3-5 câu nêu mục đích, nội dung trao đổi chính, kết quả đạt được và nêu rõ tên những người đã phát biểu.
+2. Các nội dung thảo luận cốt lõi (Key Points): Bám sát các ý chính trong lời thoại thực tế.
+3. Quyết định then chốt (Key Decisions): Những điểm đã được thống nhất.
+4. Việc cần làm (Action Items): Các đầu việc cụ thể kèm người phụ trách và hạn chót.`;
 
 /**
  * 1. LIVE SPEECH-TO-TEXT: Nhận dạng giọng nói tiếng Việt từ Micro trình duyệt
@@ -412,10 +425,88 @@ export async function transcribeAudioWithWhisper(audioBlob, options = {}) {
 }
 
 /**
- * 3. GOOGLE GEMINI 1.5: Tóm tắt cuộc họp và trích xuất Action Items
+ * Helper bóc tách JSON an toàn từ phản hồi LLM (kể cả khi có bọc markdown ```json)
+ */
+function parseJsonSafely(rawText) {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch (e) {
+    const startIdx = cleaned.indexOf('{');
+    const endIdx = cleaned.lastIndexOf('}');
+    if (startIdx !== -1 && endIdx > startIdx) {
+      try {
+        return JSON.parse(cleaned.slice(startIdx, endIdx + 1));
+      } catch (e2) {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * Chuẩn hóa kết quả tóm tắt AI về cùng một cấu trúc thống nhất
+ */
+function normalizeSummaryResult(parsed, hostName, aiModel, aiProvider) {
+  const keyPoints = Array.isArray(parsed?.keyPoints)
+    ? parsed.keyPoints.filter((p) => typeof p === 'string' && p.trim().length > 0)
+    : [];
+  const decisions = Array.isArray(parsed?.decisions)
+    ? parsed.decisions.filter((d) => typeof d === 'string' && d.trim().length > 0)
+    : [];
+  const actionItems = Array.isArray(parsed?.actionItems)
+    ? parsed.actionItems.map((it, idx) => {
+        const taskText = it.text || it.task || it.description || 'Hoàn thiện nhiệm vụ';
+        const due = it.deadline || it.dueDate || 'Hôm nay';
+        return {
+          id: it.id || `act-${idx + 1}`,
+          text: taskText,
+          task: taskText,
+          assignee: it.assignee || hostName,
+          deadline: due,
+          dueDate: due,
+          priority: it.priority || 'High',
+          completed: false,
+        };
+      })
+    : [];
+
+  return {
+    executive: parsed.executive,
+    keyPoints:
+      keyPoints.length > 0
+        ? keyPoints
+        : ['Tổng hợp nội dung thảo luận chính từ phiên họp trực tuyến'],
+    decisions:
+      decisions.length > 0
+        ? decisions
+        : ['Ghi nhận kết quả trao đổi và lưu biên bản vào hệ thống'],
+    actionItems,
+    aiModel,
+    aiProvider,
+  };
+}
+
+function isUsableApiKey(key) {
+  if (!key || typeof key !== 'string') return false;
+  const trimmed = key.trim();
+  if (trimmed.length <= 20) return false;
+  const lower = trimmed.toLowerCase();
+  return !lower.includes('sample') && !lower.includes('placeholder');
+}
+
+/**
+ * 3. AI SUMMARIZER: Tóm tắt cuộc họp và trích xuất Key Points, Decisions, Action Items
+ * Tầng 1: Google Gemini API | Tầng 2: Groq / OpenAI LLM | Tầng 3: Smart Fallback nội bộ
  * @param {Array} transcriptList - Danh sách các câu thoại { speaker, text, time }
- * @param {Object} options - { apiKey, meetingTitle, hostName }
- * @returns {Promise<{ executive: string, decisions: string[], actionItems: any[] }>}
+ * @param {Object} options - { apiKey, openAiKey, meetingTitle, hostName }
+ * @returns {Promise<{ executive: string, keyPoints: string[], decisions: string[], actionItems: any[], aiModel: string, aiProvider: string }>}
  */
 export async function generateMeetingSummaryWithGemini(
   transcriptList = [],
@@ -423,14 +514,24 @@ export async function generateMeetingSummaryWithGemini(
 ) {
   const { meetingTitle = 'Cuộc họp nhóm VKU', hostName = 'Thành viên VKU' } = options;
 
-  // Lấy API Key từ localStorage hoặc options hoặc biến môi trường
-  const apiKey =
-    options.apiKey ||
-    (typeof localStorage !== 'undefined' &&
-      localStorage.getItem('ai_smartmeet_gemini_key')) ||
-    (typeof import.meta !== 'undefined' &&
-      import.meta.env?.VITE_GEMINI_API_KEY) ||
-    '';
+  // Thu thập danh sách Gemini API Key hợp lệ (loại bỏ key mẫu/giả, ưu tiên options -> .env -> localStorage)
+  const localGeminiKey =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('ai_smartmeet_gemini_key') : '';
+  const envGeminiKey =
+    typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_API_KEY : '';
+  const geminiKeyCandidates = Array.from(
+    new Set([options.apiKey, envGeminiKey, localGeminiKey].filter(isUsableApiKey).map((k) => k.trim()))
+  );
+
+  // Thu thập OpenAI / Groq API Key dự phòng hợp lệ
+  const localOpenAiKey =
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem('ai_smartmeet_openai_key') || localStorage.getItem('openai_api_key')
+      : '';
+  const envOpenAiKey =
+    typeof import.meta !== 'undefined' ? import.meta.env?.VITE_OPENAI_API_KEY : '';
+  const llmFallbackKey =
+    [options.openAiKey, envOpenAiKey, localOpenAiKey].find(isUsableApiKey)?.trim() || '';
 
   // Chuẩn bị nội dung hội thoại dạng văn bản
   const dialogueText =
@@ -440,17 +541,33 @@ export async function generateMeetingSummaryWithGemini(
           .join('\n')
       : `Host (${hostName}): Khởi động cuộc họp "${meetingTitle}", hoàn thiện tính năng WebRTC P2P và Lõi AI Thư ký.`;
 
-  // Xây dựng System Prompt chuẩn mực cho AI Secretary
-  const prompt = `Bạn là Trợ lý AI Thư ký phòng họp thông minh (AI SmartMeet) cho sinh viên và giảng viên Trường Đại học CNTT & Truyền thông Việt - Hàn (VKU).
+  // Đọc System Prompt tùy chỉnh từ options -> localStorage (Settings) -> mặc định
+  const savedPrompt =
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem('ai_smartmeet_system_prompt')
+      : '';
+  const activeSystemPrompt = (
+    (typeof options.systemPrompt === 'string' && options.systemPrompt.trim()) ||
+    (typeof savedPrompt === 'string' && savedPrompt.trim()) ||
+    DEFAULT_SUMMARY_PROMPT
+  ).trim();
+
+  // Xây dựng Prompt hoàn chỉnh gửi cho AI Secretary (giữ chặt khung JSON đầu ra)
+  const prompt = `${activeSystemPrompt}
+
 Dưới đây là biên bản ghi âm lời thoại đa bên (Transcript) của cuộc họp "${meetingTitle}":
 
 ---
 ${dialogueText}
 ---
 
-Hãy phân tích toàn bộ nội dung đối thoại đa người trên và tạo một biên bản họp chuyên nghiệp, trả về ĐÚNG ĐỊNH DẠNG JSON sau (không kèm bất kỳ văn bản thừa nào ngoài JSON):
+Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về ĐÚNG ĐỊNH DẠNG JSON sau (không kèm văn bản thừa ngoài JSON):
 {
-  "executive": "Đoạn văn tóm tắt tổng quan ngắn gọn (3-5 câu) về mục đích, các vấn đề thảo luận trọng tâm và kết quả đạt được của cuộc họp. Nêu rõ những ai đã tham gia phát biểu và đóng góp ý kiến.",
+  "executive": "Đoạn văn tóm tắt tổng quan ngắn gọn (3-5 câu) về mục đích, nội dung trao đổi chính và kết quả cuộc họp. Nêu rõ tên những người đã phát biểu.",
+  "keyPoints": [
+    "Ý chính thảo luận thứ 1 bám sát lời thoại thực tế",
+    "Ý chính thảo luận thứ 2 bám sát lời thoại thực tế"
+  ],
   "decisions": [
     "Quyết định then chốt thứ 1",
     "Quyết định then chốt thứ 2"
@@ -459,74 +576,132 @@ Hãy phân tích toàn bộ nội dung đối thoại đa người trên và t�
     {
       "id": "act-1",
       "text": "Nội dung đầu việc cụ thể cần thực hiện",
-      "assignee": "Tên người được giao (dựa trên người đã nhận hoặc phát biểu trong hội thoại, ví dụ: ${hostName} hoặc đối tác)",
+      "assignee": "Tên người được giao (dựa trên người phát biểu trong hội thoại, ví dụ: ${hostName})",
       "deadline": "Hôm nay / Tuần này / Hạn chót cụ thể",
       "completed": false
     }
   ]
 }`;
 
-  // 1. Nếu có API Key, gọi trực tiếp API Google Gemini 1.5
-  if (apiKey && apiKey.startsWith('AIzaSy')) {
-    try {
-      console.log('[Gemini AI] Đang gửi yêu cầu tóm tắt tới Google Gemini 1.5 Flash...');
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${DEFAULT_GEMINI_MODEL}:generateContent?key=${apiKey}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                parts: [{ text: prompt }],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.3,
-              topK: 40,
-              topP: 0.95,
-              responseMimeType: 'application/json',
+  // TẦNG 1: Gọi Google Gemini API (hỗ trợ cả key AIzaSy... và AQ...., ưu tiên proxy local tránh CORS)
+  const useLocalGeminiProxy =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+  for (const cleanGeminiKey of geminiKeyCandidates) {
+    for (const modelId of GEMINI_MODELS) {
+      const targetUrl = useLocalGeminiProxy
+        ? `/api/gemini/v1beta/models/${modelId}:generateContent`
+        : `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`;
+      try {
+        console.log(`[Gemini AI] Đang gửi yêu cầu tóm tắt tới ${modelId}...`);
+        const response = await fetch(targetUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': cleanGeminiKey,
             },
-          }),
-        }
-      );
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                temperature: 0.3,
+                topK: 40,
+                topP: 0.95,
+                responseMimeType: 'application/json',
+              },
+            }),
+          }
+        );
 
-      if (response.ok) {
-        const data = await response.json();
-        const candidateText =
-          data?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-        if (candidateText) {
-          const parsed = JSON.parse(candidateText.trim());
-          if (parsed.executive && Array.isArray(parsed.decisions)) {
-            console.log('[Gemini AI] Tạo biên bản thành công từ Gemini 1.5!');
-            return {
-              executive: parsed.executive,
-              decisions: parsed.decisions,
-              actionItems: (parsed.actionItems || []).map((it, idx) => ({
-                id: it.id || `act-${idx + 1}`,
-                text: it.text || 'Hoàn thiện nhiệm vụ',
-                assignee: it.assignee || hostName,
-                deadline: it.deadline || 'Hôm nay',
-                completed: false,
-              })),
-            };
+        if (response.ok) {
+          const data = await response.json();
+          const candidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+          const parsed = parseJsonSafely(candidateText);
+          if (parsed?.executive) {
+            console.log(`[Gemini AI] Tạo biên bản thành công từ ${modelId}!`);
+            return normalizeSummaryResult(
+              parsed,
+              hostName,
+              `Google Gemini (${modelId})`,
+              'gemini'
+            );
+          }
+        } else {
+          const errText = await response.text();
+          console.warn(
+            `[Gemini AI] Model ${modelId} trả về ${response.status}:`,
+            errText
+          );
+          if (response.status === 400 || response.status === 401 || response.status === 403) {
+            break; // Key không hợp lệ/bị từ chối -> chuyển sang key tiếp theo
           }
         }
-      } else {
-        console.warn(
-          `[Gemini AI] Lỗi phản hồi API (${response.status}):`,
-          await response.text()
-        );
+      } catch (err) {
+        console.warn(`[Gemini AI] Lỗi kết nối model ${modelId}:`, err);
       }
-    } catch (err) {
-      console.warn('[Gemini AI] Lỗi kết nối Google Gemini API:', err);
     }
   }
 
-  // 2. Fallback Semantic Heuristic: Tạo biên bản thông minh từ ngữ cảnh hội thoại
+  // TẦNG 2: Dự phòng AI thật qua Groq hoặc OpenAI (nếu chưa có Gemini Key hoặc Gemini lỗi)
+  const isGroqKey = llmFallbackKey && llmFallbackKey.startsWith('gsk_');
+  const isOpenAIKey =
+    llmFallbackKey && (llmFallbackKey.startsWith('sk-') || llmFallbackKey.length > 20);
+
+  if (isGroqKey || isOpenAIKey) {
+    try {
+      const endpoint = isGroqKey
+        ? 'https://api.groq.com/openai/v1/chat/completions'
+        : 'https://api.openai.com/v1/chat/completions';
+      const modelId = isGroqKey ? 'llama-3.3-70b-versatile' : 'gpt-4o-mini';
+      const modelLabel = isGroqKey ? 'Groq Llama 3.3 70B' : 'OpenAI GPT-4o mini';
+
+      console.log(`[AI Summary] Đang tóm tắt bằng mô hình dự phòng ${modelLabel}...`);
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${llmFallbackKey}`,
+        },
+        body: JSON.stringify({
+          model: modelId,
+          temperature: 0.3,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Bạn là trợ lý AI thư ký cuộc họp chuyên nghiệp. Luôn trả về duy nhất JSON hợp lệ bằng tiếng Việt.',
+            },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        const contentText = data?.choices?.[0]?.message?.content;
+        const parsed = parseJsonSafely(contentText);
+        if (parsed?.executive) {
+          console.log(`[AI Summary] Tạo biên bản thành công từ ${modelLabel}!`);
+          return normalizeSummaryResult(
+            parsed,
+            hostName,
+            modelLabel,
+            isGroqKey ? 'groq' : 'openai'
+          );
+        }
+      } else {
+        console.warn(
+          `[AI Summary] Lỗi phản hồi ${modelLabel} (${response.status}):`,
+          await response.text()
+        );
+      }
+    } catch (llmErr) {
+      console.warn('[AI Summary] Lỗi kết nối LLM dự phòng:', llmErr);
+    }
+  }
+
+  // TẦNG 3: Fallback Semantic Heuristic khi không có key hoặc mất mạng
   console.log('[Gemini AI] Kích hoạt bộ sinh tóm tắt ngữ cảnh nội bộ (Smart Fallback)...');
   return generateContextualFallbackSummary(transcriptList, meetingTitle, hostName);
 }
@@ -623,10 +798,23 @@ function generateContextualFallbackSummary(transcriptList, meetingTitle, hostNam
         'Lưu trữ toàn bộ biên bản ghi âm và phụ đề vào hệ thống AI SmartMeet',
       ];
 
+  const keyPoints = hasTranscripts
+    ? transcriptList
+        .filter((t) => t?.text && t.text.trim().length > 0)
+        .slice(0, 4)
+        .map((t) => `${t.speaker || hostName}: "${t.text.trim()}"`)
+    : [
+        `Khởi tạo phòng họp "${meetingTitle}" thành công`,
+        'Hệ thống AI Secretary sẵn sàng ghi nhận nội dung trao đổi',
+      ];
+
   return {
     executive: executiveSummary,
+    keyPoints,
     decisions: finalDecisions,
     actionItems: finalActionItems,
+    aiModel: 'Smart Fallback (Nội bộ)',
+    aiProvider: 'fallback',
   };
 }
 
@@ -645,6 +833,9 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
     aiSummary?.overview ||
     'Biên bản tóm tắt cuộc họp do AI SmartMeet tự động tạo.';
 
+  const aiModelUsed = aiSummary?.aiModel || extraData?.aiModel || 'Google Gemini';
+  const aiProviderUsed = aiSummary?.aiProvider || extraData?.aiProvider || 'gemini';
+
   const finalSummary = {
     executive: finalExecutive,
     overview: finalExecutive,
@@ -655,13 +846,22 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
     decisions: aiSummary?.decisions || [
       'Áp dụng ghi âm bảo mật MediaRecorder trên trình duyệt',
     ],
-    actionItems: (aiSummary?.actionItems || []).map((it, idx) => ({
-      id: it.id || `act-${idx + 1}`,
-      text: it.text || 'Hoàn thiện nhiệm vụ được giao',
-      assignee: it.assignee || 'Thành viên cuộc họp',
-      deadline: it.deadline || 'Hôm nay',
-      completed: !!it.completed,
-    })),
+    actionItems: (aiSummary?.actionItems || []).map((it, idx) => {
+      const taskText = it.text || it.task || 'Hoàn thiện nhiệm vụ được giao';
+      const due = it.deadline || it.dueDate || 'Hôm nay';
+      return {
+        id: it.id || `act-${idx + 1}`,
+        text: taskText,
+        task: taskText,
+        assignee: it.assignee || 'Thành viên cuộc họp',
+        deadline: due,
+        dueDate: due,
+        priority: it.priority || 'High',
+        completed: !!it.completed,
+      };
+    }),
+    aiModel: aiModelUsed,
+    aiProvider: aiProviderUsed,
   };
 
   try {
@@ -712,6 +912,8 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       attendeesCount: totalParticipants,
       participantsCount: totalParticipants,
       attendees: attendeesList,
+      aiModel: aiModelUsed,
+      aiProvider: aiProviderUsed,
       updatedAt: serverTimestamp(),
     };
     if (extraData?.duration) {
@@ -734,6 +936,8 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       attendeesCount: totalParticipants,
       participantsCount: totalParticipants,
       attendees: attendeesList,
+      aiModel: aiModelUsed,
+      aiProvider: aiProviderUsed,
       updatedAt: serverTimestamp(),
     };
     if (extraData?.duration) {
@@ -756,6 +960,7 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
 // Instance nhận diện giọng nói dùng chung
 export const liveSpeechRecognizer = new LiveSpeechRecognizer();
 export default {
+  DEFAULT_SUMMARY_PROMPT,
   LiveSpeechRecognizer,
   liveSpeechRecognizer,
   transcribeAudioWithWhisper,

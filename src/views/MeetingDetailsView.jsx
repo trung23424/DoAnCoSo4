@@ -20,6 +20,7 @@ import {
   Cpu,
   FileAudio,
   Share2,
+  RefreshCw,
 } from 'lucide-react';
 
 export default function MeetingDetailsView({
@@ -46,6 +47,9 @@ export default function MeetingDetailsView({
     togglePlayAudio,
     cyclePlaybackSpeed,
     copied,
+    isRegeneratingAI,
+    aiRegenerateError,
+    handleRegenerateSummary,
     handleCopySummary,
     handleExportPDF,
     handleExportWord,
@@ -90,7 +94,17 @@ export default function MeetingDetailsView({
           </div>
 
           {/* Action buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleRegenerateSummary}
+              disabled={isRegeneratingAI}
+              className="px-3 py-1.5 rounded-xl border border-amber-200 bg-amber-50/80 hover:bg-amber-100 disabled:opacity-60 text-amber-800 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-2xs cursor-pointer"
+              title="Chạy lại AI Gemini để tóm tắt từ Full Transcript"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-amber-600 ${isRegeneratingAI ? 'animate-spin' : ''}`} />
+              <span>{isRegeneratingAI ? 'Đang tóm tắt AI...' : 'Tạo lại tóm tắt AI'}</span>
+            </button>
+
             <button
               onClick={handleCopySummary}
               className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-2xs"
@@ -128,6 +142,11 @@ export default function MeetingDetailsView({
       </div>
 
       <main className="max-w-7xl mx-auto px-6 pt-6 space-y-6">
+        {aiRegenerateError && (
+          <div className="px-4 py-3 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-medium">
+            {aiRegenerateError}
+          </div>
+        )}
         {/* Meeting Header Card */}
         <section className="bg-white rounded-3xl border border-slate-200/80 p-6 md:p-8 shadow-sm">
           <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
@@ -378,7 +397,7 @@ export default function MeetingDetailsView({
                               item.completed ? 'line-through text-slate-400' : 'text-slate-900'
                             }`}
                           >
-                            {item.task}
+                            {item.task || item.text}
                           </p>
                           <div className="flex flex-wrap items-center gap-3 mt-2 text-xs">
                             <span className="text-slate-600">
@@ -387,7 +406,7 @@ export default function MeetingDetailsView({
                             </span>
                             <span className="text-slate-300">•</span>
                             <span className="text-slate-500">
-                              Hạn chót: <strong>{item.dueDate}</strong>
+                              Hạn chót: <strong>{item.dueDate || item.deadline || 'Hôm nay'}</strong>
                             </span>
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
@@ -472,7 +491,9 @@ export default function MeetingDetailsView({
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Mô hình Tóm tắt (LLM):</span>
-                  <span className="font-semibold text-slate-800">Google Gemini 1.5 Pro</span>
+                  <span className="font-semibold text-slate-800">
+                    {meeting.metrics?.llmModel || meeting.aiSummary?.aiModel || 'Google Gemini'}
+                  </span>
                 </div>
                 <div className="flex justify-between py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Độ chính xác tiếng Việt:</span>
