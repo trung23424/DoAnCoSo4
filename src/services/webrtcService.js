@@ -55,6 +55,48 @@ function buildIceServers() {
 export const ICE_SERVERS = buildIceServers();
 
 /**
+ * Nạp danh sách ICE Servers động (ưu tiên API Metered TURN nếu có cấu hình, fallback sang .env tĩnh)
+ */
+async function resolveIceServers(onLog) {
+  const log = onLog || (() => {});
+  const baseConfig = buildIceServers();
+
+  try {
+    const apiUrl = import.meta?.env?.VITE_METERED_TURN_API_URL;
+    if (apiUrl && typeof fetch === 'function') {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+      try {
+        const res = await fetch(apiUrl.trim(), controller ? { signal: controller.signal } : undefined);
+        if (timer) clearTimeout(timer);
+        if (res.ok) {
+          const dynamicServers = await res.json();
+          if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
+            const turnCount = dynamicServers.filter((s) =>
+              String(s?.urls || '').toLowerCase().includes('turn')
+            ).length;
+            log(`[ICE] Đã nạp ${dynamicServers.length} ICE server động (${turnCount} TURN relay)`);
+            return {
+              ...baseConfig,
+              iceServers: [...baseConfig.iceServers, ...dynamicServers],
+            };
+          }
+        }
+      } catch (fetchErr) {
+        if (timer) clearTimeout(timer);
+        log(`[ICE] Không tải được TURN API động (${fetchErr?.message || 'timeout'}), dùng cấu hình dự phòng`);
+      }
+    }
+  } catch (e) {}
+
+  const staticTurnCount = baseConfig.iceServers.filter((s) =>
+    JSON.stringify(s?.urls || '').toLowerCase().includes('turn')
+  ).length;
+  log(`[ICE] Sử dụng ${baseConfig.iceServers.length} nhóm ICE server (${staticTurnCount} nhóm TURN)`);
+  return baseConfig;
+}
+
+/**
  * Helper xóa các ICE candidate cũ trong subcollection khi Host khởi tạo lại phòng
  */
 async function clearSubcollection(colRef) {
@@ -507,7 +549,8 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
   const { onDataMessage, onDataChannelOpen, onStageChange, onLog, preserveSessionData = false } = callbacks;
   const log = onLog || (() => {});
 
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const iceConfig = await resolveIceServers(log);
+  const pc = new RTCPeerConnection(iceConfig);
   const callDocRef = doc(db, 'calls', callId);
   const offerCandidatesCol = collection(db, 'calls', callId, 'offerCandidates');
   const answerCandidatesCol = collection(db, 'calls', callId, 'answerCandidates');
@@ -649,7 +692,8 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
 
   if (onStageChange) onStageChange('Đã nhận tín hiệu Chủ phòng. Đang gửi phản hồi kết nối...');
 
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const iceConfig = await resolveIceServers(log);
+  const pc = new RTCPeerConnection(iceConfig);
   const offerCandidatesCol = collection(db, 'calls', callId, 'offerCandidates');
   const answerCandidatesCol = collection(db, 'calls', callId, 'answerCandidates');
 
