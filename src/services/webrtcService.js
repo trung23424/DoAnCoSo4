@@ -8,6 +8,7 @@ import {
   updateDoc,
   onSnapshot,
   addDoc,
+  arrayUnion,
   serverTimestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -49,6 +50,39 @@ function buildIceServers() {
 }
 
 export const ICE_SERVERS = buildIceServers();
+
+/**
+ * Lấy danh sách ICE Servers động từ Metered TURN API (VITE_METERED_TURN_API_URL trong .env)
+ * Nếu API lỗi/timeout hoặc không cấu hình thì fallback sang TURN tĩnh trong .env + STUN Google
+ */
+async function resolveIceServers(log = () => {}) {
+  const apiUrl = import.meta?.env?.VITE_METERED_TURN_API_URL;
+  if (!apiUrl) {
+    return ICE_SERVERS;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(apiUrl, { signal: controller.signal });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const dynamicServers = await res.json();
+      if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
+        log(`[ICE] Đã nạp ${dynamicServers.length} ICE server động từ Metered API`);
+        return {
+          iceServers: [...ICE_SERVERS.iceServers, ...dynamicServers],
+          iceCandidatePoolSize: 10,
+        };
+      }
+    }
+  } catch (err) {
+    log(`[ICE] Fallback sang cấu hình STUN/TURN tĩnh từ .env (${err?.message || 'timeout'})`);
+  }
+
+  return ICE_SERVERS;
+}
 
 /**
  * Helper xóa các ICE candidate cũ trong subcollection khi Host khởi tạo lại phòng
@@ -464,7 +498,8 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
   const { onDataMessage, onStageChange, onLog } = callbacks;
   const log = onLog || (() => {});
 
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const iceConfig = await resolveIceServers(log);
+  const pc = new RTCPeerConnection(iceConfig);
   const callDocRef = doc(db, 'calls', callId);
   const offerCandidatesCol = collection(db, 'calls', callId, 'offerCandidates');
   const answerCandidatesCol = collection(db, 'calls', callId, 'answerCandidates');
@@ -519,11 +554,13 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
   if (onStageChange) onStageChange('Đang dọn tín hiệu cũ và khởi tạo phòng WebRTC...');
   const joinRequestsCol = collection(db, 'calls', callId, 'joinRequests');
   const transcriptsCol = collection(db, 'calls', callId, 'transcripts');
+  const chatMessagesCol = collection(db, 'calls', callId, 'chatMessages');
   await Promise.all([
     clearSubcollection(offerCandidatesCol),
     clearSubcollection(answerCandidatesCol),
     clearStaleJoinRequests(joinRequestsCol),
     clearSubcollection(transcriptsCol),
+    clearSubcollection(chatMessagesCol),
   ]);
 
   // Tạo Offer SDP
@@ -599,7 +636,8 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
 
   if (onStageChange) onStageChange('Đã nhận tín hiệu Chủ phòng. Đang gửi phản hồi kết nối...');
 
-  const pc = new RTCPeerConnection(ICE_SERVERS);
+  const iceConfig = await resolveIceServers(log);
+  const pc = new RTCPeerConnection(iceConfig);
   const offerCandidatesCol = collection(db, 'calls', callId, 'offerCandidates');
   const answerCandidatesCol = collection(db, 'calls', callId, 'answerCandidates');
 
@@ -842,6 +880,70 @@ export function subscribeTranscriptItems(callId, onItemsChange) {
     },
     (err) => {
       console.warn('[TranscriptSync] Lỗi lắng nghe transcript Firestore:', err?.message || err);
+    }
+  );
+}
+
+/**
+ * 10. ĐỒNG BỘ TIN NHẮN TRÒ CHUYỆN CHUNG 2 CHIỀU QUA FIRESTORE (Khác mạng Wi-Fi vẫn nhận real-time)
+ */
+export async function publishChatMessage(callId, message) {
+  if (!callId || !message?.id || !message?.text) return;
+  const payload = {
+    id: message.id,
+    sender: message.sender || 'Thành viên',
+    senderId: message.senderId || '',
+    text: message.text,
+    time: message.time || '',
+    timestamp: message.timestamp || Date.now(),
+  };
+
+  try {
+    await setDoc(doc(db, 'calls', callId, 'chatMessages', message.id), payload);
+  } catch (err) {
+    console.warn('[ChatSync] Lỗi lưu tin nhắn vào calls/chatMessages:', err?.message || err);
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'meetings', callId),
+      { chatMessages: arrayUnion(payload) },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[ChatSync] Lỗi lưu chatMessages vào meetings:', err?.message || err);
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'meeting_details', callId),
+      { chatMessages: arrayUnion(payload) },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[ChatSync] Lỗi lưu chatMessages vào meeting_details:', err?.message || err);
+  }
+}
+
+export function subscribeChatMessages(callId, onMessagesChange) {
+  if (!callId) return () => {};
+  const chatCol = collection(db, 'calls', callId, 'chatMessages');
+
+  return onSnapshot(
+    chatCol,
+    (snapshot) => {
+      const items = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d?.text) {
+          items.push({ id: docSnap.id, ...d });
+        }
+      });
+      items.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      if (onMessagesChange) onMessagesChange(items);
+    },
+    (err) => {
+      console.warn('[ChatSync] Lỗi lắng nghe chatMessages Firestore:', err?.message || err);
     }
   );
 }

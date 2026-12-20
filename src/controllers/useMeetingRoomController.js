@@ -13,6 +13,8 @@ import {
   respondJoinRequest,
   publishTranscriptItem,
   subscribeTranscriptItems,
+  publishChatMessage,
+  subscribeChatMessages,
 } from '../services/webrtcService';
 import meetingRecorder from '../services/audioRecorderService';
 import {
@@ -24,6 +26,7 @@ import {
 import {
   updateMeetingDurationInFirestore,
   getMeetingConfig,
+  addParticipantToMeeting,
 } from '../services/meetingsService';
 
 /**
@@ -173,6 +176,16 @@ export default function useMeetingRoomController({
           return [...prev, data.item];
         });
       }
+    } else if (data.type === 'chat-message') {
+      // Tin nhắn Trò chuyện chung gửi qua WebRTC DataChannel
+      if (data.message?.id && data.message?.text) {
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === data.message.id)) return prev;
+          const next = [...prev, data.message];
+          next.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+          return next;
+        });
+      }
     }
   };
 
@@ -301,6 +314,14 @@ export default function useMeetingRoomController({
   const admitJoinRequest = async (requesterId) => {
     try {
       await respondJoinRequest(roomId, requesterId, 'approved');
+      const req = pendingJoinRequests.find((r) => r.id === requesterId || r.uid === requesterId);
+      if (req) {
+        addParticipantToMeeting(roomId, {
+          id: req.uid || req.id,
+          email: req.email,
+          name: req.name,
+        }).catch(() => {});
+      }
       appendDebugLog(`[WaitingRoom] Đã duyệt cho ${requesterId} vào phòng`);
     } catch (err) {
       console.warn('[WaitingRoom] Lỗi khi duyệt thành viên:', err);
@@ -353,10 +374,42 @@ export default function useMeetingRoomController({
     };
   }, [roomId, isApprovedToEnter]);
 
-  // Reset bộ nhớ tạm của LiveSTT khi rời phòng để tránh lẫn câu thoại sang cuộc họp sau
+  // Ghi nhận người dùng (kể cả Guest vào bằng mã/link mời) vào danh sách tham gia trên Firestore
+  useEffect(() => {
+    if (!roomId || !isApprovedToEnter || !currentUser) return;
+    addParticipantToMeeting(roomId, currentUser).catch(() => {});
+  }, [roomId, isApprovedToEnter, currentUser?.id, currentUser?.uid, currentUser?.email]);
+
+  // Đồng bộ Tin nhắn Trò chuyện chung 2 chiều qua Firestore (hoạt động xuyên 2 mạng Wi-Fi khác nhau)
+  useEffect(() => {
+    if (!roomId || !isApprovedToEnter) return;
+    const unsubscribe = subscribeChatMessages(roomId, (remoteMessages) => {
+      if (!Array.isArray(remoteMessages) || remoteMessages.length === 0) return;
+      setChatMessages((prev) => {
+        const mergedMap = new Map();
+        prev.forEach((m) => {
+          if (m?.id) mergedMap.set(m.id, m);
+        });
+        remoteMessages.forEach((m) => {
+          if (m?.id && !mergedMap.has(m.id)) {
+            mergedMap.set(m.id, m);
+          }
+        });
+        const merged = Array.from(mergedMap.values());
+        merged.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+        return merged;
+      });
+    });
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, [roomId, isApprovedToEnter]);
+
+  // Reset bộ nhớ tạm của LiveSTT & Chat khi rời phòng để tránh lẫn dữ liệu sang cuộc họp sau
   useEffect(() => {
     return () => {
       liveSpeechRecognizer.reset();
+      setChatMessages([]);
     };
   }, [roomId]);
 
@@ -777,33 +830,36 @@ export default function useMeetingRoomController({
     setActiveSidePanel((prev) => (prev === panelName ? null : panelName));
   };
 
-  // Gửi tin nhắn chat
+  // Gửi tin nhắn Trò chuyện chung (đồng bộ qua cả WebRTC DataChannel và Firestore)
   const handleSendMessage = (e) => {
     e?.preventDefault();
-    if (!inputChat.trim()) return;
+    const trimmedText = inputChat.trim();
+    if (!trimmedText) return;
 
     const senderName = currentUser?.name || currentUser?.fullName || 'Bạn';
 
     const newMsg = {
-      id: `c-${Date.now()}`,
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       sender: senderName,
+      senderId: currentUser?.id || currentUser?.uid || '',
       time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      text: inputChat.trim(),
+      timestamp: Date.now(),
+      text: trimmedText,
     };
 
-    setChatMessages((prev) => [...prev, newMsg]);
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === newMsg.id)) return prev;
+      return [...prev, newMsg];
+    });
 
-    // Lưu vào bản ghi hội thoại của AI & đồng bộ sang đối tác
-    const manualItem = liveSpeechRecognizer.addManualTranscript(senderName, inputChat.trim());
-    if (manualItem) {
-      if (sendP2PDataRef.current) {
-        sendP2PDataRef.current({
-          type: 'final-transcript-item',
-          item: manualItem,
-        });
-      }
-      publishTranscriptItem(roomId, manualItem);
+    if (sendP2PDataRef.current) {
+      sendP2PDataRef.current({
+        type: 'chat-message',
+        message: newMsg,
+      });
     }
+
+    publishChatMessage(roomId, newMsg);
     setInputChat('');
   };
 
