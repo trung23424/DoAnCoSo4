@@ -14,9 +14,22 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 
+const DEFAULT_METERED_TURN_API_URL =
+  'https://aismartmeet.metered.live/api/v1/turn/credentials?apiKey=ae988ff671526443f346f5d578449a9599b5';
+
+const DEFAULT_FALLBACK_TURN = {
+  urls: [
+    'turn:global.relay.metered.ca:80',
+    'turn:global.relay.metered.ca:80?transport=tcp',
+    'turn:global.relay.metered.ca:443',
+    'turns:global.relay.metered.ca:443?transport=tcp',
+  ],
+  username: '3df5dc3289d1833b273bcec4',
+  credential: 'g5iYzkYQu/NvdVTC',
+};
+
 /**
- * Xây dựng danh sách ICE Servers (STUN Google + TURN tùy chọn từ .env)
- * Lưu ý: Nếu 2 máy ở 2 mạng khác nhau (NAT đối xứng / 4G / Wifi trường học), cần cấu hình thêm TURN qua .env
+ * Xây dựng danh sách ICE Servers (STUN Google + TURN từ .env hoặc mặc định dự án)
  */
 function buildIceServers() {
   const servers = [
@@ -32,11 +45,13 @@ function buildIceServers() {
     },
   ];
 
+  let hasCustomTurn = false;
   try {
     const turnUrls = import.meta?.env?.VITE_TURN_URLS;
     const turnUsername = import.meta?.env?.VITE_TURN_USERNAME;
     const turnCredential = import.meta?.env?.VITE_TURN_CREDENTIAL;
     if (turnUrls) {
+      hasCustomTurn = true;
       servers.push({
         urls: turnUrls.split(',').map((u) => u.trim()).filter(Boolean),
         ...(turnUsername ? { username: turnUsername } : {}),
@@ -44,6 +59,10 @@ function buildIceServers() {
       });
     }
   } catch (e) {}
+
+  if (!hasCustomTurn) {
+    servers.push(DEFAULT_FALLBACK_TURN);
+  }
 
   return {
     iceServers: servers,
@@ -55,17 +74,17 @@ function buildIceServers() {
 export const ICE_SERVERS = buildIceServers();
 
 /**
- * Nạp danh sách ICE Servers động (ưu tiên API Metered TURN nếu có cấu hình, fallback sang .env tĩnh)
+ * Nạp danh sách ICE Servers động (ưu tiên API Metered TURN nếu có cấu hình, fallback sang .env / mặc định)
  */
 async function resolveIceServers(onLog) {
   const log = onLog || (() => {});
   const baseConfig = buildIceServers();
 
   try {
-    const apiUrl = import.meta?.env?.VITE_METERED_TURN_API_URL;
+    const apiUrl = import.meta?.env?.VITE_METERED_TURN_API_URL || DEFAULT_METERED_TURN_API_URL;
     if (apiUrl && typeof fetch === 'function') {
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = controller ? setTimeout(() => controller.abort(), 3000) : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
       try {
         const res = await fetch(apiUrl.trim(), controller ? { signal: controller.signal } : undefined);
         if (timer) clearTimeout(timer);
