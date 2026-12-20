@@ -13,10 +13,15 @@ import {
   respondJoinRequest,
   publishTranscriptItem,
   subscribeTranscriptItems,
+  publishChatMessage,
+  subscribeChatMessages,
+  saveCallPeerProfile,
+  subscribeCallPeerProfiles,
 } from '../services/webrtcService';
 import meetingRecorder from '../services/audioRecorderService';
 import {
   liveSpeechRecognizer,
+  dedupeTranscriptItems,
   transcribeAudioWithWhisper,
   generateMeetingSummaryWithGemini,
   saveMeetingSummaryToFirestore,
@@ -24,6 +29,7 @@ import {
 import {
   updateMeetingDurationInFirestore,
   getMeetingConfig,
+  addParticipantToMeeting,
 } from '../services/meetingsService';
 
 /**
@@ -66,6 +72,9 @@ export default function useMeetingRoomController({
   const [isMicOn, setIsMicOn] = useState(
     roomConfig?.initialMic !== undefined ? roomConfig.initialMic : true
   );
+  const [micMutedByUser, setMicMutedByUser] = useState(
+    roomConfig?.initialMic === false
+  );
   const [isCamOn, setIsCamOn] = useState(
     roomConfig?.initialCam !== undefined ? roomConfig.initialCam : true
   );
@@ -88,6 +97,7 @@ export default function useMeetingRoomController({
   const [debugLogs, setDebugLogs] = useState([]);
   const [retryNonce, setRetryNonce] = useState(0);
   const [isPeerConnected, setIsPeerConnected] = useState(false);
+  const [remotePeer, setRemotePeer] = useState(null);
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [recordedAudioData, setRecordedAudioData] = useState(null);
@@ -136,6 +146,11 @@ export default function useMeetingRoomController({
   const [activeSidePanel, setActiveSidePanel] = useState(null); // 'participants' | 'chat' | 'p2p' | null
   const [chatMessages, setChatMessages] = useState([]);
   const [inputChat, setInputChat] = useState('');
+  const chatMessagesRef = useRef([]);
+
+  useEffect(() => {
+    chatMessagesRef.current = chatMessages;
+  }, [chatMessages]);
 
   // Trạng thái Kết thúc họp & Xử lý AI
   const [isProcessingAI, setIsProcessingAI] = useState(false);
@@ -167,11 +182,21 @@ export default function useMeetingRoomController({
     } else if (data.type === 'final-transcript-item') {
       // Đối tác đã nói xong một câu thoại hoàn chỉnh
       if (data.item) {
-        setLiveTranscript((prev) => {
-          const exists = prev.some((it) => it.id === data.item.id);
-          if (exists) return prev;
-          return [...prev, data.item];
+        setLiveTranscript((prev) => dedupeTranscriptItems([...prev, data.item]));
+      }
+    } else if (data.type === 'chat-message') {
+      // Tin nhắn Trò chuyện trong phòng gửi qua P2P DataChannel (tách biệt với transcript ghi âm)
+      if (data.message?.id && data.message?.text) {
+        setChatMessages((prev) => {
+          if (prev.some((m) => m.id === data.message.id)) return prev;
+          const next = [...prev, data.message];
+          next.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+          return next;
         });
+      }
+    } else if (data.type === 'peer-profile') {
+      if (data.profile?.name) {
+        setRemotePeer(data.profile);
       }
     }
   };
@@ -197,6 +222,28 @@ export default function useMeetingRoomController({
 
       if (meetingInfo.exists && meetingInfo.data?.title) {
         setRoomTitle(meetingInfo.data.title);
+      }
+      if (meetingInfo.exists && (meetingInfo.data?.hostName || meetingInfo.data?.host)) {
+        const hostName = meetingInfo.data.hostName || meetingInfo.data.host;
+        const hostInitials =
+          hostName
+            .trim()
+            .split(' ')
+            .map((w) => w[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase() || 'HP';
+        setRemotePeer((prev) =>
+          prev?.name
+            ? prev
+            : {
+                id: meetingInfo.data.hostId || 'host-peer',
+                name: hostName,
+                email: meetingInfo.data.hostEmail || '',
+                avatar: hostInitials,
+                role: 'Host · Chủ phòng',
+              }
+        );
       }
 
       if (meetingInfo.exists && meetingInfo.data?.isForceClosed) {
@@ -301,6 +348,32 @@ export default function useMeetingRoomController({
   const admitJoinRequest = async (requesterId) => {
     try {
       await respondJoinRequest(roomId, requesterId, 'approved');
+      const req = pendingJoinRequests.find((r) => r.id === requesterId || r.uid === requesterId);
+      if (req) {
+        const guestName = req.name || 'Khách mời';
+        const guestInitials =
+          req.avatar ||
+          guestName
+            .trim()
+            .split(' ')
+            .map((w) => w[0])
+            .join('')
+            .slice(0, 2)
+            .toUpperCase() ||
+          'KM';
+        setRemotePeer({
+          id: req.uid || req.id,
+          name: guestName,
+          email: req.email || '',
+          avatar: guestInitials,
+          role: 'Thành viên tham gia',
+        });
+        addParticipantToMeeting(roomId, {
+          id: req.uid || req.id,
+          email: req.email,
+          name: guestName,
+        }).catch(() => {});
+      }
       appendDebugLog(`[WaitingRoom] Đã duyệt cho ${requesterId} vào phòng`);
     } catch (err) {
       console.warn('[WaitingRoom] Lỗi khi duyệt thành viên:', err);
@@ -333,14 +406,58 @@ export default function useMeetingRoomController({
     if (!roomId || !isApprovedToEnter) return;
     const unsubscribe = subscribeTranscriptItems(roomId, (remoteItems) => {
       if (!Array.isArray(remoteItems) || remoteItems.length === 0) return;
-      setLiveTranscript((prev) => {
+      setLiveTranscript((prev) => dedupeTranscriptItems([...prev, ...remoteItems]));
+    });
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, [roomId, isApprovedToEnter]);
+
+  // Đồng bộ tên & hồ sơ tài khoản đối tác P2P qua Firestore (hoạt động cả trên 2 mạng Wi-Fi khác nhau)
+  useEffect(() => {
+    if (!roomId || !isApprovedToEnter) return;
+    const selfName = currentUser?.name || currentUser?.fullName || 'Thành viên';
+    const selfInitials =
+      selfName
+        .trim()
+        .split(' ')
+        .map((n) => n[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase() || 'SV';
+    const selfProfile = {
+      id: currentUser?.id || currentUser?.uid || '',
+      name: selfName,
+      email: currentUser?.email || '',
+      avatar: currentUser?.avatar || selfInitials,
+      role: isHostUser ? 'Host · Chủ phòng' : 'Thành viên tham gia',
+    };
+    saveCallPeerProfile(roomId, isHostUser, selfProfile);
+
+    const unsubscribe = subscribeCallPeerProfiles(roomId, ({ hostProfile, guestProfile }) => {
+      const peer = isHostUser ? guestProfile : hostProfile;
+      if (peer?.name) {
+        setRemotePeer(peer);
+      }
+    });
+    return () => {
+      if (unsubscribe) unsubscribe();
+    };
+  }, [roomId, isApprovedToEnter, isHostUser, currentUser?.id, currentUser?.uid, currentUser?.name, currentUser?.fullName, currentUser?.email, currentUser?.avatar]);
+
+  // Đồng bộ Tin nhắn Trò chuyện 2 chiều qua Firestore (độc lập hoàn toàn với Transcript ghi âm)
+  useEffect(() => {
+    if (!roomId || !isApprovedToEnter) return;
+    const unsubscribe = subscribeChatMessages(roomId, (remoteMessages) => {
+      if (!Array.isArray(remoteMessages) || remoteMessages.length === 0) return;
+      setChatMessages((prev) => {
         const mergedMap = new Map();
-        prev.forEach((it) => {
-          if (it?.id) mergedMap.set(it.id, it);
+        prev.forEach((m) => {
+          if (m?.id) mergedMap.set(m.id, m);
         });
-        remoteItems.forEach((it) => {
-          if (it?.id && !mergedMap.has(it.id)) {
-            mergedMap.set(it.id, it);
+        remoteMessages.forEach((m) => {
+          if (m?.id && !mergedMap.has(m.id)) {
+            mergedMap.set(m.id, m);
           }
         });
         const merged = Array.from(mergedMap.values());
@@ -353,10 +470,11 @@ export default function useMeetingRoomController({
     };
   }, [roomId, isApprovedToEnter]);
 
-  // Reset bộ nhớ tạm của LiveSTT khi rời phòng để tránh lẫn câu thoại sang cuộc họp sau
+  // Reset bộ nhớ tạm của LiveSTT & Chat khi rời phòng để tránh lẫn dữ liệu sang cuộc họp sau
   useEffect(() => {
     return () => {
       liveSpeechRecognizer.reset();
+      setChatMessages([]);
     };
   }, [roomId]);
 
@@ -369,19 +487,34 @@ export default function useMeetingRoomController({
     return () => clearInterval(timer);
   }, [isApprovedToEnter]);
 
-  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực (chỉ bật SAU KHI đã được duyệt & mở MediaStream)
+  // Ghi nhận người dùng (kể cả Guest vào bằng mã/link mời) vào danh sách tham gia trên Firestore
   useEffect(() => {
-    const mediaReady =
-      isApprovedToEnter &&
-      connectionStatus !== 'idle' &&
-      connectionStatus !== 'requesting-media' &&
-      localStream &&
-      localStream.getAudioTracks().length > 0;
+    if (!roomId || !isApprovedToEnter || !currentUser) return;
+    addParticipantToMeeting(roomId, currentUser).catch(() => {});
+  }, [roomId, isApprovedToEnter, currentUser?.id, currentUser?.uid, currentUser?.email]);
 
-    if (showCaptions && isMicOn && mediaReady) {
-      const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
+  const speakerName = currentUser?.name || currentUser?.fullName || 'Bạn';
+  const speakerId = currentUser?.id || currentUser?.uid || currentUser?.email || '';
+  const speakerEmail = (currentUser?.email || '').trim().toLowerCase();
+  const mediaReady = Boolean(
+    isApprovedToEnter &&
+      connectionStatus !== 'idle' &&
+      connectionStatus !== 'requesting-media'
+  );
+
+  // Cập nhật tên & định danh người nói mà không cần khởi động lại phiên nhận diện
+  useEffect(() => {
+    liveSpeechRecognizer.setSpeaker(speakerName, speakerId, speakerEmail);
+  }, [speakerName, speakerId, speakerEmail]);
+
+  // Khởi động nhận diện giọng nói tiếng Việt thời gian thực
+  // Cho phép cả 2 acc Gmail chung 1 máy/1 mic vẫn ghi nhận voice text riêng theo từng acc (kể cả khi WebRTC fallback receive-only)
+  useEffect(() => {
+    if (showCaptions && !micMutedByUser && mediaReady) {
       liveSpeechRecognizer.start({
         speaker: speakerName,
+        speakerId,
+        speakerEmail,
         onCaption: (caption) => {
           setLiveCaption(caption);
           if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
@@ -398,7 +531,7 @@ export default function useMeetingRoomController({
               type: 'live-caption',
               caption: {
                 ...caption,
-                speaker: speakerName,
+                speaker: liveSpeechRecognizer.currentSpeaker || speakerName,
                 isRemote: true,
               },
             });
@@ -407,12 +540,8 @@ export default function useMeetingRoomController({
         onTranscriptUpdate: (list) => {
           const latestItem = list[list.length - 1];
           if (latestItem) {
-            // Cập nhật vào danh sách transcript của máy mình
-            setLiveTranscript((prev) => {
-              const exists = prev.some((it) => it.id === latestItem.id);
-              if (exists) return prev;
-              return [...prev, latestItem];
-            });
+            // Cập nhật vào danh sách transcript của máy mình (tự lọc trùng ID và nội dung theo từng speakerId)
+            setLiveTranscript((prev) => dedupeTranscriptItems([...prev, latestItem]));
 
             // Đồng bộ câu thoại hoàn chỉnh sang đối tác qua DataChannel + Firestore
             if (sendP2PDataRef.current) {
@@ -434,7 +563,7 @@ export default function useMeetingRoomController({
       liveSpeechRecognizer.stop();
       if (captionTimeoutRef.current) clearTimeout(captionTimeoutRef.current);
     };
-  }, [showCaptions, isMicOn, currentUser, connectionStatus, localStream, isApprovedToEnter]);
+  }, [showCaptions, micMutedByUser, mediaReady, roomId]);
 
   // Khởi tạo luồng WebRTC P2P thật khi vào phòng (chỉ chạy khi đã được phép vào phòng)
   useEffect(() => {
@@ -576,6 +705,33 @@ export default function useMeetingRoomController({
             if (!isMounted || !data) return;
             handleIncomingP2PData(data);
           },
+          onDataChannelOpen: (channel) => {
+            if (!isMounted || !channel) return;
+            const selfName = currentUser?.name || currentUser?.fullName || 'Thành viên';
+            const selfInitials =
+              selfName
+                .trim()
+                .split(' ')
+                .map((n) => n[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase() || 'SV';
+            try {
+              channel.send(
+                JSON.stringify({
+                  type: 'peer-profile',
+                  profile: {
+                    id: currentUser?.id || currentUser?.uid || '',
+                    name: selfName,
+                    email: currentUser?.email || '',
+                    avatar: currentUser?.avatar || selfInitials,
+                    role: roomConfig?.isHost !== false ? 'Host · Chủ phòng' : 'Thành viên tham gia',
+                  },
+                })
+              );
+            } catch (e) {}
+          },
+          preserveSessionData: retryNonce > 0,
         };
 
         // 3. Phân biệt vai trò Host (Chủ phòng) hay Callee (Người tham gia)
@@ -658,6 +814,7 @@ export default function useMeetingRoomController({
   const toggleMic = () => {
     setIsMicOn((prev) => {
       const next = !prev;
+      setMicMutedByUser(!next);
       if (localStreamRef.current) {
         localStreamRef.current.getAudioTracks().forEach((track) => {
           track.enabled = next;
@@ -777,33 +934,38 @@ export default function useMeetingRoomController({
     setActiveSidePanel((prev) => (prev === panelName ? null : panelName));
   };
 
-  // Gửi tin nhắn chat
+  // Gửi tin nhắn trò chuyện trong phòng (độc lập với LiveSTT / AI Recorder transcript)
   const handleSendMessage = (e) => {
     e?.preventDefault();
-    if (!inputChat.trim()) return;
+    const trimmedText = inputChat.trim();
+    if (!trimmedText) return;
 
     const senderName = currentUser?.name || currentUser?.fullName || 'Bạn';
 
     const newMsg = {
-      id: `c-${Date.now()}`,
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       sender: senderName,
+      senderId: currentUser?.id || currentUser?.uid || '',
       time: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-      text: inputChat.trim(),
+      timestamp: Date.now(),
+      text: trimmedText,
     };
 
-    setChatMessages((prev) => [...prev, newMsg]);
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === newMsg.id)) return prev;
+      return [...prev, newMsg];
+    });
 
-    // Lưu vào bản ghi hội thoại của AI & đồng bộ sang đối tác
-    const manualItem = liveSpeechRecognizer.addManualTranscript(senderName, inputChat.trim());
-    if (manualItem) {
-      if (sendP2PDataRef.current) {
-        sendP2PDataRef.current({
-          type: 'final-transcript-item',
-          item: manualItem,
-        });
-      }
-      publishTranscriptItem(roomId, manualItem);
+    // Đồng bộ trực tiếp sang đối tác qua WebRTC DataChannel
+    if (sendP2PDataRef.current) {
+      sendP2PDataRef.current({
+        type: 'chat-message',
+        message: newMsg,
+      });
     }
+
+    // Lưu độc lập lên Firestore (calls/{roomId}/chatMessages & meetings/{roomId}.chatMessages)
+    publishChatMessage(roomId, newMsg);
     setInputChat('');
   };
 
@@ -819,7 +981,7 @@ export default function useMeetingRoomController({
     }
 
     // 2. Dừng nhận diện giọng nói (tự chốt câu đang nói dở) & đồng bộ lên Firestore
-    const finalTranscripts = liveSpeechRecognizer.stop();
+    const finalTranscripts = dedupeTranscriptItems(liveSpeechRecognizer.stop());
     if (Array.isArray(finalTranscripts) && finalTranscripts.length > 0) {
       finalTranscripts.forEach((item) => {
         publishTranscriptItem(roomId, item);
@@ -877,10 +1039,30 @@ export default function useMeetingRoomController({
       } catch (syncErr) {
         console.warn('[MeetingRoom] Không thể đọc thêm transcripts từ Firestore:', syncErr?.message || syncErr);
       }
-      const mergedLiveTranscript = Array.from(mergedMap.values()).sort(
+      const mergedLiveTranscript = dedupeTranscriptItems(Array.from(mergedMap.values()));
+      let transcriptsToProcess = mergedLiveTranscript;
+
+      // Hợp nhất riêng toàn bộ tin nhắn Trò chuyện trong phòng (không trộn vào transcript ghi âm)
+      const chatMap = new Map();
+      (chatMessagesRef.current || []).forEach((msg) => {
+        if (msg?.id && msg?.text) {
+          chatMap.set(msg.id, msg);
+        }
+      });
+      try {
+        const syncedChatSnap = await getDocs(collection(db, 'calls', roomId, 'chatMessages'));
+        syncedChatSnap.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (d?.text && !chatMap.has(docSnap.id)) {
+            chatMap.set(docSnap.id, { id: docSnap.id, ...d });
+          }
+        });
+      } catch (chatSyncErr) {
+        console.warn('[MeetingRoom] Không thể đọc thêm chatMessages từ Firestore:', chatSyncErr?.message || chatSyncErr);
+      }
+      const mergedChatMessages = Array.from(chatMap.values()).sort(
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
       );
-      let transcriptsToProcess = mergedLiveTranscript;
 
       // Chỉ gọi Whisper STT nếu LiveSTT 2 bên chưa thu được câu thoại nào
       // (Tránh Whisper gán toàn bộ câu nói của 2 người thành 1 tên người nói duy nhất)
@@ -893,7 +1075,13 @@ export default function useMeetingRoomController({
           });
 
           if (Array.isArray(whisperResult) && whisperResult.length > 0) {
-            transcriptsToProcess = whisperResult;
+            const realSpeechItems =
+              mergedChatMessages.length > 0
+                ? whisperResult.filter((it) => !String(it?.id || '').endsWith('-init'))
+                : whisperResult;
+            if (realSpeechItems.length > 0) {
+              transcriptsToProcess = realSpeechItems;
+            }
           }
         } catch (whisperErr) {
           console.warn('[MeetingRoom] Lỗi gọi Whisper STT:', whisperErr);
@@ -903,19 +1091,21 @@ export default function useMeetingRoomController({
       setAiStep(3); // Bước 3: Google Gemini Tóm tắt & Action Items
 
       try {
-        // Gọi AI Gemini tóm tắt biên bản (kèm keyPoints, decisions, actionItems, aiModel)
+        // Gọi AI Gemini tóm tắt biên bản dựa trên CẢ lời thoại ghi âm VÀ tin nhắn Trò chuyện trong phòng
         const aiSummary = await generateMeetingSummaryWithGemini(transcriptsToProcess, {
           meetingTitle: roomTitle,
           hostName: speakerName,
+          chatMessages: mergedChatMessages,
         });
 
-        // Lưu biên bản thông minh vào Cloud Firestore kèm thời lượng thực tế & model AI đã dùng
+        // Lưu biên bản thông minh + transcript ghi âm + chatMessages độc lập vào Cloud Firestore
         await saveMeetingSummaryToFirestore(roomId, aiSummary, transcriptsToProcess, {
           duration: finalFormattedTime,
           durationSeconds: actualSeconds,
           hostName: isHostUser ? speakerName : undefined,
           aiModel: aiSummary?.aiModel,
           aiProvider: aiSummary?.aiProvider,
+          chatMessages: mergedChatMessages,
         });
 
         setTimeout(() => {
@@ -1043,11 +1233,23 @@ export default function useMeetingRoomController({
   ];
 
   if (isPeerConnected) {
+    const fallbackPeerName = isHostUser ? 'Khách mời' : 'Chủ phòng';
+    const remoteName = remotePeer?.name || fallbackPeerName;
+    const remoteInitials =
+      remotePeer?.avatar ||
+      remoteName
+        .trim()
+        .split(' ')
+        .map((n) => n[0])
+        .join('')
+        .slice(0, 2)
+        .toUpperCase() ||
+      (isHostUser ? 'KM' : 'HP');
     realParticipants.push({
-      id: 'peer-remote',
-      name: 'Thành viên P2P (Đối tác)',
-      role: 'Kết nối WebRTC trực tiếp',
-      avatar: 'P2',
+      id: remotePeer?.id || 'peer-remote',
+      name: remoteName,
+      role: remotePeer?.role || (isHostUser ? 'Thành viên tham gia' : 'Host · Chủ phòng'),
+      avatar: remoteInitials,
       isSelf: false,
       isMicOn: true,
       isCamOn: true,
@@ -1059,6 +1261,7 @@ export default function useMeetingRoomController({
     roomId,
     networkInfo: p2pNetworkInfo,
     participants: realParticipants,
+    remotePeer,
     isMicOn,
     isCamOn,
     isScreenSharing,

@@ -31,6 +31,66 @@ Hãy phân tích toàn bộ nội dung đối thoại đa người bằng tiến
 4. Việc cần làm (Action Items): Các đầu việc cụ thể kèm người phụ trách và hạn chót.`;
 
 /**
+ * Chuẩn hóa chuỗi lời thoại để so sánh trùng lặp (bỏ dấu câu thừa, khoảng trắng kép, viết thường)
+ */
+export function normalizeTranscriptText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[.,!?;:"'()[\]{}…]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Loại bỏ các đoạn caption/transcript bị lặp (trùng id hoặc trùng người nói + nội dung trong khoảng thời gian ngắn)
+ */
+export function dedupeTranscriptItems(items = [], windowMs = 8000) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const byId = new Map();
+  items.forEach((it) => {
+    if (!it || !it.text || !String(it.text).trim()) return;
+    if (it.id) {
+      if (!byId.has(it.id)) byId.set(it.id, it);
+    } else {
+      const syntheticId = `tmp-${it.timestamp || 0}-${normalizeTranscriptText(it.text)}`;
+      if (!byId.has(syntheticId)) byId.set(syntheticId, it);
+    }
+  });
+
+  const sorted = Array.from(byId.values()).sort(
+    (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
+  );
+
+  const result = [];
+  for (const item of sorted) {
+    const normSpeaker = normalizeTranscriptText(item.speaker || 'Bạn');
+    const normText = normalizeTranscriptText(item.text);
+    const ts = typeof item.timestamp === 'number' ? item.timestamp : 0;
+
+    if (!normText) continue;
+
+    const isDup = result.some((prev) => {
+      const sameSpeaker =
+        item.speakerId && prev.speakerId
+          ? item.speakerId === prev.speakerId
+          : normalizeTranscriptText(prev.speaker || 'Bạn') === normSpeaker;
+      const prevText = normalizeTranscriptText(prev.text);
+      if (!sameSpeaker || prevText !== normText) return false;
+      const prevTs = typeof prev.timestamp === 'number' ? prev.timestamp : 0;
+      if (ts === 0 || prevTs === 0) return true;
+      return Math.abs(ts - prevTs) <= windowMs;
+    });
+
+    if (!isDup) {
+      result.push(item);
+    }
+  }
+
+  return result;
+}
+
+/**
  * 1. LIVE SPEECH-TO-TEXT: Nhận dạng giọng nói tiếng Việt từ Micro trình duyệt
  */
 export class LiveSpeechRecognizer {
@@ -39,11 +99,84 @@ export class LiveSpeechRecognizer {
     this.isListening = false;
     this.transcriptHistory = [];
     this.currentSpeaker = 'Bạn';
+    this.currentSpeakerId = '';
+    this.currentSpeakerEmail = '';
     this.onCaptionCallback = null;
     this.onTranscriptUpdateCallback = null;
     this.restartTimer = null;
     this.consecutiveErrors = 0;
     this.pendingInterimText = '';
+    this.sessionId = 0;
+    this.processedFinalIndexes = new Set();
+    this.lastEmitted = null;
+  }
+
+  isDuplicateRecent(speaker, text, nowMs, windowMs = 8000, speakerId = '') {
+    const normSpeaker = normalizeTranscriptText(speaker);
+    const normText = normalizeTranscriptText(text);
+    const resolvedId = speakerId || this.currentSpeakerId || '';
+    if (!normText) return true;
+
+    const matchesSpeaker = (otherId, otherSpeaker) =>
+      resolvedId && otherId
+        ? resolvedId === otherId
+        : normalizeTranscriptText(otherSpeaker) === normSpeaker;
+
+    if (
+      this.lastEmitted &&
+      matchesSpeaker(this.lastEmitted.speakerId, this.lastEmitted.speaker) &&
+      this.lastEmitted.normText === normText &&
+      Math.abs(nowMs - this.lastEmitted.timestamp) <= windowMs
+    ) {
+      return true;
+    }
+
+    const recent = this.transcriptHistory.slice(-5);
+    return recent.some(
+      (it) =>
+        matchesSpeaker(it.speakerId, it.speaker) &&
+        normalizeTranscriptText(it.text) === normText &&
+        Math.abs(nowMs - (it.timestamp || 0)) <= windowMs
+    );
+  }
+
+  commitTranscriptItem(speaker, text) {
+    const cleaned = String(text || '').trim();
+    if (!cleaned) return null;
+
+    const nowMs = Date.now();
+    const resolvedSpeaker = speaker || this.currentSpeaker;
+    const resolvedSpeakerId = this.currentSpeakerId || '';
+    const resolvedSpeakerEmail = this.currentSpeakerEmail || '';
+    if (this.isDuplicateRecent(resolvedSpeaker, cleaned, nowMs, 8000, resolvedSpeakerId)) {
+      return null;
+    }
+
+    const item = {
+      id: `tr-${nowMs}-${Math.random().toString(36).substr(2, 4)}`,
+      speaker: resolvedSpeaker,
+      ...(resolvedSpeakerId ? { speakerId: resolvedSpeakerId } : {}),
+      ...(resolvedSpeakerEmail ? { speakerEmail: resolvedSpeakerEmail } : {}),
+      text: cleaned,
+      time: new Date(nowMs).toLocaleTimeString('vi-VN', {
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+      timestamp: nowMs,
+    };
+
+    this.lastEmitted = {
+      speaker: resolvedSpeaker,
+      speakerId: resolvedSpeakerId,
+      normText: normalizeTranscriptText(cleaned),
+      timestamp: nowMs,
+    };
+
+    this.transcriptHistory.push(item);
+    if (this.onTranscriptUpdateCallback) {
+      this.onTranscriptUpdateCallback([...this.transcriptHistory]);
+    }
+    return item;
   }
 
   /**
@@ -58,64 +191,67 @@ export class LiveSpeechRecognizer {
    * Bắt đầu phiên nhận diện giọng nói
    * @param {Object} options - { speaker, onCaption, onTranscriptUpdate }
    */
-  start({ speaker = 'Bạn', onCaption = null, onTranscriptUpdate = null }) {
+  start({
+    speaker = 'Bạn',
+    speakerId = '',
+    speakerEmail = '',
+    onCaption = null,
+    onTranscriptUpdate = null,
+  }) {
     if (!LiveSpeechRecognizer.isSupported()) {
       console.warn('[LiveSTT] Trình duyệt không hỗ trợ Web Speech API.');
       return false;
     }
 
-    // Dọn phiên cũ nếu đang chạy để tránh chạy chồng
+    // Dọn phiên cũ (gỡ handler + vô hiệu hóa session cũ) để tránh chạy chồng & lặp caption
     this.stop();
     this.consecutiveErrors = 0;
+    this.processedFinalIndexes = new Set();
 
     try {
       const SpeechRecognitionClass =
         window.SpeechRecognition || window.webkitSpeechRecognition;
 
-      this.recognition = new SpeechRecognitionClass();
-      this.recognition.continuous = true;
-      this.recognition.interimResults = true;
-      this.recognition.lang = 'vi-VN'; // Ngôn ngữ nhận diện: Tiếng Việt
+      const recognition = new SpeechRecognitionClass();
+      const sessionId = ++this.sessionId;
+      this.recognition = recognition;
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'vi-VN'; // Ngôn ngữ nhận diện: Tiếng Việt
 
       this.currentSpeaker = speaker;
+      this.currentSpeakerId = speakerId || '';
+      this.currentSpeakerEmail = speakerEmail || '';
       this.onCaptionCallback = onCaption;
       this.onTranscriptUpdateCallback = onTranscriptUpdate;
 
-      this.recognition.onstart = () => {
+      recognition.onstart = () => {
+        if (sessionId !== this.sessionId || this.recognition !== recognition) return;
         this.isListening = true;
         console.log('[LiveSTT] Đang lắng nghe giọng nói tiếng Việt...');
       };
 
-      this.recognition.onresult = (event) => {
+      recognition.onresult = (event) => {
+        if (sessionId !== this.sessionId || this.recognition !== recognition) return;
         this.consecutiveErrors = 0;
         let interimText = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const result = event.results[i];
-          const text = result[0].transcript.trim();
+          const text = result[0]?.transcript?.trim() || '';
 
           if (result.isFinal) {
+            // Bỏ qua nếu index này đã được chốt trước đó trong cùng phiên
+            if (this.processedFinalIndexes.has(i)) continue;
+            this.processedFinalIndexes.add(i);
+
             // Câu đã nói xong (Final Result)
             this.pendingInterimText = '';
             if (text.length > 0) {
-              const item = {
-                id: `tr-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-                speaker: this.currentSpeaker,
-                text,
-                time: new Date().toLocaleTimeString('vi-VN', {
-                  hour: '2-digit',
-                  minute: '2-digit',
-                }),
-                timestamp: Date.now(),
-              };
-
-              this.transcriptHistory.push(item);
-              if (this.onTranscriptUpdateCallback) {
-                this.onTranscriptUpdateCallback([...this.transcriptHistory]);
-              }
-              if (this.onCaptionCallback) {
+              const committed = this.commitTranscriptItem(this.currentSpeaker, text);
+              if (committed && this.onCaptionCallback) {
                 this.onCaptionCallback({
                   speaker: this.currentSpeaker,
-                  text,
+                  text: committed.text,
                   isFinal: true,
                 });
               }
@@ -138,12 +274,22 @@ export class LiveSpeechRecognizer {
         }
       };
 
-      this.recognition.onerror = (event) => {
+      recognition.onerror = (event) => {
+        if (sessionId !== this.sessionId || this.recognition !== recognition) return;
         console.warn('[LiveSTT] Lỗi nhận diện:', event.error);
-        const fatalErrors = ['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported'];
+        const fatalErrors = ['not-allowed', 'service-not-allowed', 'language-not-supported'];
         if (fatalErrors.includes(event.error)) {
           // Ngừng tự khởi động lại để tránh vòng lặp vô tận gây treo trình duyệt
           this.isListening = false;
+          return;
+        }
+        // audio-capture thường xảy ra tạm thời khi 2 tab/acc cùng máy tranh micro -> cho phép thử lại có giới hạn
+        if (event.error === 'audio-capture') {
+          this.consecutiveErrors += 1;
+          if (this.consecutiveErrors >= 5) {
+            console.warn('[LiveSTT] Không thể truy cập micro sau nhiều lần thử.');
+            this.isListening = false;
+          }
           return;
         }
         if (event.error !== 'no-speech' && event.error !== 'aborted') {
@@ -155,22 +301,29 @@ export class LiveSpeechRecognizer {
         }
       };
 
-      // Tự động khởi động lại có độ trễ an toàn nếu bị dừng bất ngờ
-      this.recognition.onend = () => {
+      // Tự động khởi động lại có độ trễ an toàn nếu bị dừng bất ngờ (hoặc khi chuyển tab cùng máy)
+      recognition.onend = () => {
+        if (sessionId !== this.sessionId || this.recognition !== recognition) return;
         this.flushPendingInterim();
         if (this.isListening) {
           if (this.restartTimer) clearTimeout(this.restartTimer);
+          const delay = this.consecutiveErrors > 0 ? 1000 : 500;
           this.restartTimer = setTimeout(() => {
-            if (this.isListening && this.recognition) {
+            if (
+              sessionId === this.sessionId &&
+              this.isListening &&
+              this.recognition === recognition
+            ) {
+              this.processedFinalIndexes = new Set();
               try {
-                this.recognition.start();
+                recognition.start();
               } catch (e) {}
             }
-          }, 600);
+          }, delay);
         }
       };
 
-      this.recognition.start();
+      recognition.start();
       this.isListening = true;
       return true;
     } catch (err) {
@@ -181,10 +334,12 @@ export class LiveSpeechRecognizer {
   }
 
   /**
-   * Cập nhật tên người đang nói
+   * Cập nhật tên & định danh người đang nói
    */
-  setSpeaker(name) {
+  setSpeaker(name, speakerId = '', speakerEmail = '') {
     if (name) this.currentSpeaker = name;
+    if (speakerId) this.currentSpeakerId = speakerId;
+    if (speakerEmail) this.currentSpeakerEmail = speakerEmail;
   }
 
   /**
@@ -216,21 +371,7 @@ export class LiveSpeechRecognizer {
     const pending = (this.pendingInterimText || '').trim();
     if (!pending) return null;
     this.pendingInterimText = '';
-    const item = {
-      id: `tr-${Date.now()}-${Math.random().toString(36).substr(2, 4)}`,
-      speaker: this.currentSpeaker,
-      text: pending,
-      time: new Date().toLocaleTimeString('vi-VN', {
-        hour: '2-digit',
-        minute: '2-digit',
-      }),
-      timestamp: Date.now(),
-    };
-    this.transcriptHistory.push(item);
-    if (this.onTranscriptUpdateCallback) {
-      this.onTranscriptUpdateCallback([...this.transcriptHistory]);
-    }
-    return item;
+    return this.commitTranscriptItem(this.currentSpeaker, pending);
   }
 
   /**
@@ -238,17 +379,25 @@ export class LiveSpeechRecognizer {
    */
   stop() {
     this.isListening = false;
-    this.flushPendingInterim();
+    this.sessionId += 1;
     if (this.restartTimer) {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
     if (this.recognition) {
-      try {
-        this.recognition.stop();
-      } catch (e) {}
+      const oldRecognition = this.recognition;
       this.recognition = null;
+      // Gỡ toàn bộ handler trước khi stop/abort để tránh bắn lại onresult isFinal gây lặp caption
+      oldRecognition.onstart = null;
+      oldRecognition.onresult = null;
+      oldRecognition.onerror = null;
+      oldRecognition.onend = null;
+      try {
+        oldRecognition.stop();
+      } catch (e) {}
     }
+    this.flushPendingInterim();
+    this.processedFinalIndexes = new Set();
     return [...this.transcriptHistory];
   }
 
@@ -265,6 +414,7 @@ export class LiveSpeechRecognizer {
   reset() {
     this.stop();
     this.transcriptHistory = [];
+    this.lastEmitted = null;
   }
 }
 
@@ -512,7 +662,11 @@ export async function generateMeetingSummaryWithGemini(
   transcriptList = [],
   options = {}
 ) {
-  const { meetingTitle = 'Cuộc họp nhóm VKU', hostName = 'Thành viên VKU' } = options;
+  const {
+    meetingTitle = 'Cuộc họp nhóm VKU',
+    hostName = 'Thành viên VKU',
+    chatMessages = [],
+  } = options;
 
   // Thu thập danh sách Gemini API Key hợp lệ (loại bỏ key mẫu/giả, ưu tiên options -> .env -> localStorage)
   const localGeminiKey =
@@ -533,13 +687,30 @@ export async function generateMeetingSummaryWithGemini(
   const llmFallbackKey =
     [options.openAiKey, envOpenAiKey, localOpenAiKey].find(isUsableApiKey)?.trim() || '';
 
-  // Chuẩn bị nội dung hội thoại dạng văn bản
+  const validTranscripts = Array.isArray(transcriptList)
+    ? transcriptList.filter((item) => item?.text && item.text.trim().length > 0)
+    : [];
+  const validChats = Array.isArray(chatMessages)
+    ? chatMessages.filter((msg) => msg?.text && msg.text.trim().length > 0)
+    : [];
+
+  // Chuẩn bị nội dung lời thoại ghi âm dạng văn bản (tách biệt với tin nhắn chat)
   const dialogueText =
-    transcriptList.length > 0
-      ? transcriptList
-          .map((item) => `[${item.time || ''}] ${item.speaker}: ${item.text}`)
+    validTranscripts.length > 0
+      ? validTranscripts
+          .map((item) => `[${item.time || ''}] ${item.speaker || hostName}: ${item.text}`)
           .join('\n')
+      : validChats.length > 0
+      ? '(Không có lời thoại ghi âm trực tiếp; cuộc họp trao đổi qua hộp Trò chuyện trong phòng bên dưới.)'
       : `Host (${hostName}): Khởi động cuộc họp "${meetingTitle}", hoàn thiện tính năng WebRTC P2P và Lõi AI Thư ký.`;
+
+  // Chuẩn bị nội dung tin nhắn Trò chuyện trong phòng họp (In-room Chat)
+  const chatText =
+    validChats.length > 0
+      ? validChats
+          .map((msg) => `[${msg.time || ''}] ${msg.sender || msg.speaker || 'Thành viên'}: ${msg.text}`)
+          .join('\n')
+      : '';
 
   // Đọc System Prompt tùy chỉnh từ options -> localStorage (Settings) -> mặc định
   const savedPrompt =
@@ -552,21 +723,27 @@ export async function generateMeetingSummaryWithGemini(
     DEFAULT_SUMMARY_PROMPT
   ).trim();
 
-  // Xây dựng Prompt hoàn chỉnh gửi cho AI Secretary (giữ chặt khung JSON đầu ra)
+  // Xây dựng Prompt hoàn chỉnh gửi cho AI Secretary (phân tích ĐỒNG THỜI lời thoại ghi âm & tin nhắn Trò chuyện)
+  const chatSection = chatText
+    ? `\n\nDưới đây là nội dung tin nhắn trong hộp "Trò chuyện trong phòng" (In-room Chat) được gửi trong cuộc họp:\n---\n${chatText}\n---`
+    : '';
+
   const prompt = `${activeSystemPrompt}
 
-Dưới đây là biên bản ghi âm lời thoại đa bên (Transcript) của cuộc họp "${meetingTitle}":
+Hãy phân tích tổng hợp CẢ lời thoại ghi âm/phụ đề (Transcript) VÀ nội dung tin nhắn trong hộp "Trò chuyện trong phòng" (nếu có) để trích xuất đầy đủ thông tin, quyết định, tài liệu/link và công việc được giao trong cả hai nguồn.
+
+Dưới đây là biên bản ghi âm lời thoại đa bên (Voice Transcript) của cuộc họp "${meetingTitle}":
 
 ---
 ${dialogueText}
----
+---${chatSection}
 
 Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về ĐÚNG ĐỊNH DẠNG JSON sau (không kèm văn bản thừa ngoài JSON):
 {
-  "executive": "Đoạn văn tóm tắt tổng quan ngắn gọn (3-5 câu) về mục đích, nội dung trao đổi chính và kết quả cuộc họp. Nêu rõ tên những người đã phát biểu.",
+  "executive": "Đoạn văn tóm tắt tổng quan ngắn gọn (3-5 câu) về mục đích, nội dung trao đổi chính từ cả lời thoại lẫn tin nhắn trò chuyện và kết quả cuộc họp. Nêu rõ tên những người đã phát biểu hoặc nhắn tin.",
   "keyPoints": [
-    "Ý chính thảo luận thứ 1 bám sát lời thoại thực tế",
-    "Ý chính thảo luận thứ 2 bám sát lời thoại thực tế"
+    "Ý chính thảo luận thứ 1 bám sát lời thoại và tin nhắn trò chuyện thực tế",
+    "Ý chính thảo luận thứ 2 bám sát lời thoại và tin nhắn trò chuyện thực tế"
   ],
   "decisions": [
     "Quyết định then chốt thứ 1",
@@ -576,7 +753,7 @@ Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về Đ�
     {
       "id": "act-1",
       "text": "Nội dung đầu việc cụ thể cần thực hiện",
-      "assignee": "Tên người được giao (dựa trên người phát biểu trong hội thoại, ví dụ: ${hostName})",
+      "assignee": "Tên người được giao (dựa trên người phát biểu hoặc nhắn tin trong hội thoại, ví dụ: ${hostName})",
       "deadline": "Hôm nay / Tuần này / Hạn chót cụ thể",
       "completed": false
     }
@@ -703,64 +880,90 @@ Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về Đ�
 
   // TẦNG 3: Fallback Semantic Heuristic khi không có key hoặc mất mạng
   console.log('[Gemini AI] Kích hoạt bộ sinh tóm tắt ngữ cảnh nội bộ (Smart Fallback)...');
-  return generateContextualFallbackSummary(transcriptList, meetingTitle, hostName);
+  return generateContextualFallbackSummary(validTranscripts, meetingTitle, hostName, validChats);
 }
 
 /**
- * 3. FALLBACK GENERATOR: Sinh tóm tắt thông minh từ hội thoại thực tế đa người nói
+ * 3. FALLBACK GENERATOR: Sinh tóm tắt thông minh từ hội thoại thực tế đa người nói & tin nhắn chat
  */
-function generateContextualFallbackSummary(transcriptList, meetingTitle, hostName) {
-  const hasTranscripts = transcriptList && transcriptList.length > 0;
+function generateContextualFallbackSummary(
+  transcriptList = [],
+  meetingTitle,
+  hostName,
+  chatMessages = []
+) {
+  const validTranscripts = (transcriptList || []).filter((t) => t?.text && t.text.trim().length > 0);
+  const validChats = (chatMessages || []).filter((c) => c?.text && c.text.trim().length > 0);
+  const hasTranscripts = validTranscripts.length > 0;
+  const hasChats = validChats.length > 0;
 
-  // Trích xuất danh sách tất cả những người thực tế đã phát biểu trong cuộc họp
+  // Trích xuất danh sách tất cả những người thực tế đã phát biểu hoặc nhắn tin trong cuộc họp
   const uniqueSpeakers = Array.from(
     new Set(
-      (transcriptList || [])
-        .map((t) => t.speaker)
-        .filter((s) => s && s.trim().length > 0)
+      [
+        ...validTranscripts.map((t) => t.speaker),
+        ...validChats.map((c) => c.sender || c.speaker),
+      ].filter((s) => s && s.trim().length > 0)
     )
   );
   const activeSpeakers = uniqueSpeakers.length > 0 ? uniqueSpeakers : [hostName];
   const isMultiSpeaker = activeSpeakers.length > 1;
 
-  // Thống kê số câu phát biểu của từng thành viên
+  // Thống kê số lượt đóng góp (lời thoại + tin nhắn chat) của từng thành viên
   const speakerSentences = {};
-  (transcriptList || []).forEach((t) => {
+  validTranscripts.forEach((t) => {
     const spk = t.speaker || hostName;
     if (!speakerSentences[spk]) speakerSentences[spk] = [];
     speakerSentences[spk].push(t.text);
   });
+  validChats.forEach((c) => {
+    const spk = c.sender || c.speaker || hostName;
+    if (!speakerSentences[spk]) speakerSentences[spk] = [];
+    speakerSentences[spk].push(c.text);
+  });
 
-  // Trích xuất các ý chính nếu phát hiện từ khóa hành động
+  // Trích xuất các ý chính nếu phát hiện từ khóa hành động từ CẢ lời thoại lẫn hộp Trò chuyện
   const extractedActions = [];
-  if (hasTranscripts) {
-    transcriptList.forEach((t, idx) => {
-      const lower = t.text.toLowerCase();
-      if (
-        lower.includes('sẽ') ||
-        lower.includes('làm') ||
-        lower.includes('nhiệm vụ') ||
-        lower.includes('báo cáo') ||
-        lower.includes('code') ||
-        lower.includes('kiểm thử') ||
-        lower.includes('gửi') ||
-        lower.includes('phụ trách')
-      ) {
+  const actionKeywords = [
+    'sẽ',
+    'làm',
+    'nhiệm vụ',
+    'báo cáo',
+    'code',
+    'kiểm thử',
+    'gửi',
+    'phụ trách',
+    'deadline',
+    'hạn',
+    'nộp',
+    'chốt',
+    'cập nhật',
+  ];
+  const scanForActions = (items, getAuthor, sourceTag) => {
+    items.forEach((item, idx) => {
+      const lower = item.text.toLowerCase();
+      if (actionKeywords.some((kw) => lower.includes(kw))) {
         extractedActions.push({
-          id: `act-${idx + 1}`,
-          text: t.text,
-          assignee: t.speaker || hostName,
+          id: `act-${sourceTag}-${idx + 1}`,
+          text: sourceTag === 'chat' ? `[Trò chuyện] ${item.text.trim()}` : item.text.trim(),
+          assignee: getAuthor(item) || hostName,
           deadline: 'Tuần này',
           completed: false,
         });
       }
     });
+  };
+  if (hasTranscripts) {
+    scanForActions(validTranscripts, (t) => t.speaker, 'voice');
+  }
+  if (hasChats) {
+    scanForActions(validChats, (c) => c.sender || c.speaker, 'chat');
   }
 
-  // Phân chia nhiệm vụ theo đúng danh sách người thực tế đã nói
+  // Phân chia nhiệm vụ theo đúng danh sách người thực tế đã nói/nhắn tin
   const finalActionItems =
     extractedActions.length > 0
-      ? extractedActions.slice(0, 5)
+      ? extractedActions.slice(0, 6)
       : activeSpeakers.map((spk, idx) => ({
           id: `act-${idx + 1}`,
           text:
@@ -772,16 +975,23 @@ function generateContextualFallbackSummary(transcriptList, meetingTitle, hostNam
           completed: false,
         }));
 
-  // Tạo phần Tóm tắt tổng quan (Executive Summary) thể hiện rõ vai trò từng người
+  // Tạo phần Tóm tắt tổng quan (Executive Summary) thể hiện rõ cả lời thoại & tin nhắn trò chuyện
   let executiveSummary = '';
-  if (isMultiSpeaker) {
+  const channelSummary =
+    hasTranscripts && hasChats
+      ? 'thông qua trao đổi giọng nói trực tiếp và hộp Trò chuyện trong phòng'
+      : hasChats
+      ? 'chủ yếu thông qua hộp Trò chuyện trong phòng họp'
+      : 'qua trao đổi trực tiếp';
+
+  if (isMultiSpeaker || hasChats) {
     const speakerContributions = activeSpeakers
       .map((spk) => {
         const count = speakerSentences[spk]?.length || 0;
-        return `${spk} (${count} lượt phát biểu)`;
+        return `${spk} (${count} lượt trao đổi)`;
       })
       .join(', ');
-    executiveSummary = `Cuộc họp "${meetingTitle}" do ${hostName} chủ trì với sự tham gia và trao đổi trực tiếp của: ${speakerContributions}. Các thành viên đã thảo luận sôi nổi, chia sẻ quan điểm chuyên môn và thống nhất các định hướng triển khai tiếp theo.`;
+    executiveSummary = `Cuộc họp "${meetingTitle}" do ${hostName} chủ trì đã diễn ra ${channelSummary} với sự tham gia đóng góp của: ${speakerContributions}. Các thành viên đã thảo luận, chia sẻ thông tin và thống nhất các định hướng triển khai tiếp theo.`;
   } else {
     executiveSummary = `Cuộc họp "${meetingTitle}" do ${hostName} chủ trì đã diễn ra thành công tốt đẹp. Toàn bộ nội dung trao đổi đã được ghi chép và trích xuất chi tiết phục vụ cho công tác theo dõi tiến độ đồ án.`;
   }
@@ -791,22 +1001,31 @@ function generateContextualFallbackSummary(transcriptList, meetingTitle, hostNam
     ? [
         `Thống nhất các giải pháp kỹ thuật và kế hoạch thực hiện cho "${meetingTitle}"`,
         `Ghi nhận toàn bộ ý kiến đóng góp từ các thành viên (${activeSpeakers.join(', ')})`,
-        'Đồng bộ kết quả cuộc họp vào hệ thống dữ liệu AI SmartMeet theo thời gian thực',
+        'Đồng bộ độc lập lời thoại ghi âm và tin nhắn trò chuyện vào hệ thống AI SmartMeet',
       ]
     : [
         `Thống nhất kế hoạch triển khai cho nội dung "${meetingTitle}"`,
-        'Lưu trữ toàn bộ biên bản ghi âm và phụ đề vào hệ thống AI SmartMeet',
+        'Lưu trữ toàn bộ biên bản ghi âm, phụ đề và lịch sử trò chuyện vào hệ thống AI SmartMeet',
       ];
 
-  const keyPoints = hasTranscripts
-    ? transcriptList
-        .filter((t) => t?.text && t.text.trim().length > 0)
-        .slice(0, 4)
+  const voiceKeyPoints = hasTranscripts
+    ? validTranscripts
+        .slice(0, 3)
         .map((t) => `${t.speaker || hostName}: "${t.text.trim()}"`)
-    : [
-        `Khởi tạo phòng họp "${meetingTitle}" thành công`,
-        'Hệ thống AI Secretary sẵn sàng ghi nhận nội dung trao đổi',
-      ];
+    : [];
+  const chatKeyPoints = hasChats
+    ? validChats
+        .slice(0, 3)
+        .map((c) => `[Trò chuyện] ${c.sender || c.speaker || hostName}: "${c.text.trim()}"`)
+    : [];
+  const combinedKeyPoints = [...voiceKeyPoints, ...chatKeyPoints];
+  const keyPoints =
+    combinedKeyPoints.length > 0
+      ? combinedKeyPoints
+      : [
+          `Khởi tạo phòng họp "${meetingTitle}" thành công`,
+          'Hệ thống AI Secretary sẵn sàng ghi nhận nội dung trao đổi',
+        ];
 
   return {
     executive: executiveSummary,
@@ -881,16 +1100,35 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
     } catch (syncErr) {
       console.warn('[Firestore] Không thể đọc transcripts đồng bộ từ calls:', syncErr?.message || syncErr);
     }
-    const mergedTranscript = Array.from(mergedMap.values()).sort(
+    const mergedTranscript = dedupeTranscriptItems(Array.from(mergedMap.values()));
+
+    // Hợp nhất riêng toàn bộ tin nhắn Trò chuyện trong phòng (độc lập với transcript ghi âm)
+    const chatMap = new Map();
+    (Array.isArray(extraData?.chatMessages) ? extraData.chatMessages : []).forEach((msg) => {
+      if (msg?.id && msg?.text) chatMap.set(msg.id, msg);
+    });
+    try {
+      const syncedChatSnap = await getDocs(collection(db, 'calls', meetingId, 'chatMessages'));
+      syncedChatSnap.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d?.text && !chatMap.has(docSnap.id)) {
+          chatMap.set(docSnap.id, { id: docSnap.id, ...d });
+        }
+      });
+    } catch (chatSyncErr) {
+      console.warn('[Firestore] Không thể đọc chatMessages đồng bộ từ calls:', chatSyncErr?.message || chatSyncErr);
+    }
+    const mergedChatMessages = Array.from(chatMap.values()).sort(
       (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
     );
 
-    // Trích xuất danh sách người tham gia thực tế từ danh sách lời thoại
+    // Trích xuất danh sách người tham gia thực tế từ CẢ lời thoại ghi âm VÀ hộp Trò chuyện
     const activeSpeakers = Array.from(
       new Set(
-        mergedTranscript
-          .map((t) => t.speaker)
-          .filter((s) => s && s.trim().length > 0)
+        [
+          ...mergedTranscript.map((t) => t.speaker),
+          ...mergedChatMessages.map((c) => c.sender || c.speaker),
+        ].filter((s) => s && s.trim().length > 0)
       )
     );
     const totalParticipants = Math.max(1, activeSpeakers.length);
@@ -901,11 +1139,12 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       avatar: name.slice(0, 2).toUpperCase(),
     }));
 
-    // 1. Cập nhật vào collection 'meetings'
+    // 1. Cập nhật vào collection 'meetings' (lưu transcript và chatMessages thành 2 trường độc lập)
     const meetingRef = doc(db, 'meetings', meetingId);
     const meetingPayload = {
       summary: finalSummary,
       transcript: mergedTranscript,
+      chatMessages: mergedChatMessages,
       status: 'completed',
       summaryStatus: 'AI Minutes ready',
       hasAiSummary: true,
@@ -931,6 +1170,7 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       meetingId,
       summary: finalSummary,
       transcript: mergedTranscript,
+      chatMessages: mergedChatMessages,
       status: 'completed',
       hasAiSummary: true,
       attendeesCount: totalParticipants,

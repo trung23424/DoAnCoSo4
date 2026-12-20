@@ -25,8 +25,9 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     meetingData?.aiSummary?.actionItems || []
   );
 
-  // State tìm kiếm trong bản ghi lời thoại (Transcript)
+  // State tìm kiếm trong bản ghi lời thoại (Transcript) và Trò chuyện (Chat)
   const [transcriptSearch, setTranscriptSearch] = useState('');
+  const [chatSearch, setChatSearch] = useState('');
 
   // State Trình phát âm thanh (Audio Player)
   const [isPlaying, setIsPlaying] = useState(false);
@@ -172,8 +173,10 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
               aiModel: realLlmModel,
             },
             transcript:
-              firestoreDetails.transcript && firestoreDetails.transcript.length > 0
+              Array.isArray(firestoreDetails.transcript) && firestoreDetails.transcript.length > 0
                 ? firestoreDetails.transcript
+                : Array.isArray(firestoreDetails.chatMessages) && firestoreDetails.chatMessages.length > 0
+                ? []
                 : [
                     {
                       id: 'tr-1',
@@ -182,6 +185,9 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
                       text: `Chào tất cả mọi người, chúng ta bắt đầu cuộc họp "${firestoreDetails.title}". Trợ lý AI SmartMeet đang lắng nghe và ghi nhận nội dung.`,
                     },
                   ],
+            chatMessages: Array.isArray(firestoreDetails.chatMessages)
+              ? firestoreDetails.chatMessages
+              : [],
             metrics: {
               wordCount: 1420,
               accuracy: '98.4%',
@@ -201,7 +207,7 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
       // 2. Dự phòng nếu là ID mock có sẵn
       const mock = meetingDetailsMock[meetingId] || meetingDetailsMock['asm-8f2k1q'];
       if (isMounted) {
-        setMeetingData(mock);
+        setMeetingData({ ...mock, chatMessages: mock?.chatMessages || [] });
         setActionItems(mock?.aiSummary?.actionItems || []);
       }
     }
@@ -311,10 +317,22 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     if (!query) return list;
     return list.filter(
       (item) =>
-        item.text.toLowerCase().includes(query) ||
-        item.speaker.toLowerCase().includes(query)
+        (item.text || '').toLowerCase().includes(query) ||
+        (item.speaker || '').toLowerCase().includes(query)
     );
   }, [meetingData, transcriptSearch]);
+
+  // Lọc Tin nhắn Trò chuyện trong phòng theo từ khóa tìm kiếm
+  const filteredChatMessages = useMemo(() => {
+    const query = chatSearch.trim().toLowerCase();
+    const list = meetingData?.chatMessages || [];
+    if (!query) return list;
+    return list.filter(
+      (msg) =>
+        (msg.text || '').toLowerCase().includes(query) ||
+        (msg.sender || msg.speaker || '').toLowerCase().includes(query)
+    );
+  }, [meetingData, chatSearch]);
 
   // Sao chép bản tóm tắt vào clipboard
   const handleCopySummary = () => {
@@ -360,17 +378,20 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     try {
       const targetId = meetingData.id || meetingId;
       const transcriptList = Array.isArray(meetingData.transcript) ? meetingData.transcript : [];
+      const chatMessages = Array.isArray(meetingData.chatMessages) ? meetingData.chatMessages : [];
       const hostName = meetingData.host || 'Thành viên VKU';
 
       const aiSummary = await generateMeetingSummaryWithGemini(transcriptList, {
         meetingTitle: meetingData.title || 'Cuộc họp trực tuyến',
         hostName,
+        chatMessages,
       });
 
       await saveMeetingSummaryToFirestore(targetId, aiSummary, transcriptList, {
         hostName,
         aiModel: aiSummary?.aiModel,
         aiProvider: aiSummary?.aiProvider,
+        chatMessages,
       });
 
       setMeetingData((prev) =>
@@ -412,6 +433,9 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     transcriptSearch,
     setTranscriptSearch,
     filteredTranscript,
+    chatSearch,
+    setChatSearch,
+    filteredChatMessages,
     isPlaying,
     togglePlayAudio,
     audioProgress,

@@ -5,9 +5,11 @@ import {
   getDoc,
   getDocs,
   deleteDoc,
+  deleteField,
   updateDoc,
   onSnapshot,
   addDoc,
+  arrayUnion,
   serverTimestamp,
 } from 'firebase/firestore';
 import { db } from './firebase';
@@ -25,6 +27,7 @@ function buildIceServers() {
         'stun:stun2.l.google.com:19302',
         'stun:stun3.l.google.com:19302',
         'stun:stun4.l.google.com:19302',
+        'stun:stun.cloudflare.com:3478',
       ],
     },
   ];
@@ -44,6 +47,7 @@ function buildIceServers() {
 
   return {
     iceServers: servers,
+    iceTransportPolicy: 'all',
     iceCandidatePoolSize: 10,
   };
 }
@@ -233,12 +237,17 @@ export async function checkCallExists(callId) {
 /**
  * Helper thiết lập các sự kiện lắng nghe trên RTCDataChannel
  */
-function setupDataChannelEvents(channel, onDataMessage, onLog) {
+function setupDataChannelEvents(channel, onDataMessage, onLog, onOpen) {
   if (!channel) return;
   const log = onLog || (() => {});
 
   channel.onopen = () => {
     log(`[DataChannel] Kênh "${channel.label}" đã MỞ`);
+    if (onOpen) {
+      try {
+        onOpen(channel);
+      } catch (e) {}
+    }
   };
   channel.onclose = () => {
     log(`[DataChannel] Kênh "${channel.label}" đã ĐÓNG`);
@@ -454,14 +463,48 @@ function waitForCallOffer(
 }
 
 /**
+ * Hàng đợi ICE Candidate tránh lỗi addIceCandidate chạy trước khi setRemoteDescription hoàn tất
+ */
+function createIceCandidateQueue(pc, log, roleLabel) {
+  const pending = [];
+
+  const add = async (candidateData) => {
+    if (!candidateData || pc.signalingState === 'closed') return;
+    if (!pc.remoteDescription || !pc.remoteDescription.type) {
+      pending.push(candidateData);
+      return;
+    }
+    try {
+      await pc.addIceCandidate(new RTCIceCandidate(candidateData));
+    } catch (err) {
+      log(`[${roleLabel}] Lỗi addIceCandidate: ${err?.message}`);
+    }
+  };
+
+  const flush = async () => {
+    if (!pc.remoteDescription || !pc.remoteDescription.type || pc.signalingState === 'closed') return;
+    while (pending.length > 0) {
+      const candidateData = pending.shift();
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidateData));
+      } catch (err) {
+        log(`[${roleLabel}] Lỗi flush ICE candidate: ${err?.message}`);
+      }
+    }
+  };
+
+  return { add, flush };
+}
+
+/**
  * 4. HOST FLOW: Khởi tạo cuộc gọi WebRTC và lưu Offer lên Firestore
  * @param {string} callId - Mã phòng họp (ID cuộc họp)
  * @param {MediaStream} localStream - Luồng Media của Host
- * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange, onIceStateChange, onIceCandidateType, onDataMessage, onStageChange, onLog }
+ * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange, onIceStateChange, onIceCandidateType, onDataMessage, onDataChannelOpen, onStageChange, onLog, preserveSessionData }
  * @returns {Promise<{ pc: RTCPeerConnection, remoteStream: MediaStream, cleanup: Function, sendMessage: Function }>}
  */
 export async function createCallSession(callId, localStream, callbacks = {}) {
-  const { onDataMessage, onStageChange, onLog } = callbacks;
+  const { onDataMessage, onDataChannelOpen, onStageChange, onLog, preserveSessionData = false } = callbacks;
   const log = onLog || (() => {});
 
   const pc = new RTCPeerConnection(ICE_SERVERS);
@@ -471,6 +514,7 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
 
   const unsubscribers = [];
   const remoteStream = new MediaStream();
+  const iceQueue = createIceCandidateQueue(pc, log, 'Host');
 
   // Khởi tạo kênh dữ liệu ngang hàng WebRTC DataChannel (Host khởi tạo)
   let dataChannel = null;
@@ -478,7 +522,7 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
     dataChannel = pc.createDataChannel('smartmeet_sync', {
       ordered: true,
     });
-    setupDataChannelEvents(dataChannel, onDataMessage, log);
+    setupDataChannelEvents(dataChannel, onDataMessage, log, onDataChannelOpen);
   } catch (dcErr) {
     log(`[Host] Không thể tạo DataChannel: ${dcErr?.message}`);
   }
@@ -518,13 +562,18 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
 
   if (onStageChange) onStageChange('Đang dọn tín hiệu cũ và khởi tạo phòng WebRTC...');
   const joinRequestsCol = collection(db, 'calls', callId, 'joinRequests');
-  const transcriptsCol = collection(db, 'calls', callId, 'transcripts');
-  await Promise.all([
+  const cleanupTasks = [
     clearSubcollection(offerCandidatesCol),
     clearSubcollection(answerCandidatesCol),
     clearStaleJoinRequests(joinRequestsCol),
-    clearSubcollection(transcriptsCol),
-  ]);
+  ];
+  if (!preserveSessionData) {
+    cleanupTasks.push(
+      clearSubcollection(collection(db, 'calls', callId, 'transcripts')),
+      clearSubcollection(collection(db, 'calls', callId, 'chatMessages'))
+    );
+  }
+  await Promise.all(cleanupTasks);
 
   // Tạo Offer SDP
   const offerDescription = await pc.createOffer();
@@ -535,12 +584,17 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
     type: offerDescription.type,
   };
 
-  // Lưu Offer vào Firestore
-  await setDoc(callDocRef, {
-    offer: offerPayload,
-    status: 'waiting',
-    createdAt: serverTimestamp(),
-  });
+  // Lưu Offer vào Firestore (dùng merge để giữ lại hostProfile/guestProfile, xóa answer cũ)
+  await setDoc(
+    callDocRef,
+    {
+      offer: offerPayload,
+      answer: deleteField(),
+      status: 'waiting',
+      createdAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
   log(`[Host] Đã ghi Offer lên Firestore calls/${callId}`);
   if (onStageChange) onStageChange('Đã mở phòng. Đang chờ đối tác nhập mã tham gia...');
 
@@ -551,22 +605,18 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
       log('[Host] Đã nhận Answer từ đối tác, đang thiết lập kết nối P2P...');
       if (onStageChange) onStageChange('Đối tác đã vào! Đang thiết lập kết nối P2P (ICE)...');
       const answerDescription = new RTCSessionDescription(data.answer);
-      pc.setRemoteDescription(answerDescription).catch((err) =>
-        log(`[Host] Lỗi setRemoteDescription(answer): ${err?.message}`)
-      );
+      pc.setRemoteDescription(answerDescription)
+        .then(() => iceQueue.flush())
+        .catch((err) => log(`[Host] Lỗi setRemoteDescription(answer): ${err?.message}`));
     }
   });
   unsubscribers.push(unsubCall);
 
-  // Lắng nghe ICE Candidates của Callee được gửi về
+  // Lắng nghe ICE Candidates của Callee (xếp hàng nếu chưa setRemoteDescription)
   const unsubAnswerCandidates = onSnapshot(answerCandidatesCol, (snapshot) => {
     snapshot.docChanges().forEach((change) => {
       if (change.type === 'added' && pc.signalingState !== 'closed') {
-        const candidateData = change.doc.data();
-        const candidate = new RTCIceCandidate(candidateData);
-        pc.addIceCandidate(candidate).catch((err) =>
-          log(`[Host] Lỗi addIceCandidate: ${err?.message}`)
-        );
+        iceQueue.add(change.doc.data());
       }
     });
   });
@@ -580,11 +630,11 @@ export async function createCallSession(callId, localStream, callbacks = {}) {
  * 5. GUEST/CALLEE FLOW: Nhập mã phòng, đợi/đọc Offer và tạo Answer trả lời
  * @param {string} callId - Mã phòng họp
  * @param {MediaStream} localStream - Luồng Media của Guest
- * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange, onIceStateChange, onIceCandidateType, onDataMessage, onStageChange, onLog }
+ * @param {Object} callbacks - { onRemoteStream, onConnectionStateChange, onIceStateChange, onIceCandidateType, onDataMessage, onDataChannelOpen, onStageChange, onLog }
  * @returns {Promise<{ pc: RTCPeerConnection, remoteStream: MediaStream, cleanup: Function, sendMessage: Function }>}
  */
 export async function joinCallSession(callId, localStream, callbacks = {}) {
-  const { onDataMessage, onStageChange, onLog, shouldAbort } = callbacks;
+  const { onDataMessage, onDataChannelOpen, onStageChange, onLog, shouldAbort } = callbacks;
   const log = onLog || (() => {});
 
   const callDocRef = doc(db, 'calls', callId);
@@ -594,7 +644,7 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
     onLog: log,
     onStageChange,
     shouldAbort,
-    timeoutMs: 15000,
+    timeoutMs: 60000,
   });
 
   if (onStageChange) onStageChange('Đã nhận tín hiệu Chủ phòng. Đang gửi phản hồi kết nối...');
@@ -605,19 +655,34 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
 
   const unsubscribers = [];
   const remoteStream = new MediaStream();
+  const iceQueue = createIceCandidateQueue(pc, log, 'Guest');
 
   // Lắng nghe kênh DataChannel từ Host phát sang
   let dataChannel = null;
   pc.ondatachannel = (event) => {
     dataChannel = event.channel;
-    setupDataChannelEvents(dataChannel, onDataMessage, log);
+    setupDataChannelEvents(dataChannel, onDataMessage, log, onDataChannelOpen);
   };
 
-  // Đẩy Track của Guest vào PeerConnection
+  // Đẩy Track của Guest vào PeerConnection (hoặc mở kênh nhận nếu fallback receive-only)
   if (localStream) {
     localStream.getTracks().forEach((track) => {
       pc.addTrack(track, localStream);
     });
+  }
+  const hasLocalAudio = localStream && localStream.getAudioTracks().length > 0;
+  const hasLocalVideo = localStream && localStream.getVideoTracks().length > 0;
+  if (!hasLocalAudio && pc.addTransceiver) {
+    try {
+      pc.addTransceiver('audio', { direction: 'recvonly' });
+      log('[Guest] Đã mở kênh nhận Audio (recvonly)');
+    } catch (e) {}
+  }
+  if (!hasLocalVideo && pc.addTransceiver) {
+    try {
+      pc.addTransceiver('video', { direction: 'recvonly' });
+      log('[Guest] Đã mở kênh nhận Video (recvonly)');
+    } catch (e) {}
   }
 
   const recordCandidateType = attachCommonPeerEvents(pc, remoteStream, 'Guest', callbacks);
@@ -632,8 +697,19 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
     }
   };
 
-  // Thiết lập Offer từ Host làm Remote Description
+  // Đăng ký lắng nghe ICE Candidates của Host trước (xếp hàng an toàn cho tới khi setRemoteDescription xong)
+  const unsubOfferCandidates = onSnapshot(offerCandidatesCol, (snapshot) => {
+    snapshot.docChanges().forEach((change) => {
+      if (change.type === 'added' && pc.signalingState !== 'closed') {
+        iceQueue.add(change.doc.data());
+      }
+    });
+  });
+  unsubscribers.push(unsubOfferCandidates);
+
+  // Thiết lập Offer từ Host làm Remote Description & xả hàng đợi ICE candidates
   await pc.setRemoteDescription(new RTCSessionDescription(callData.offer));
+  await iceQueue.flush();
 
   // Tạo Answer SDP
   const answerDescription = await pc.createAnswer();
@@ -651,20 +727,6 @@ export async function joinCallSession(callId, localStream, callbacks = {}) {
   });
   log(`[Guest] Đã gửi Answer lên Firestore calls/${callId}`);
   if (onStageChange) onStageChange('Đang trao đổi đường truyền P2P (ICE/NAT)...');
-
-  // Lắng nghe ICE Candidates của Host
-  const unsubOfferCandidates = onSnapshot(offerCandidatesCol, (snapshot) => {
-    snapshot.docChanges().forEach((change) => {
-      if (change.type === 'added' && pc.signalingState !== 'closed') {
-        const candidateData = change.doc.data();
-        const candidate = new RTCIceCandidate(candidateData);
-        pc.addIceCandidate(candidate).catch((err) =>
-          log(`[Guest] Lỗi addIceCandidate: ${err?.message}`)
-        );
-      }
-    });
-  });
-  unsubscribers.push(unsubOfferCandidates);
 
   const { sendMessage, cleanup } = createSessionControls(pc, () => dataChannel, unsubscribers);
   return { pc, remoteStream, cleanup, sendMessage };
@@ -811,13 +873,16 @@ export async function respondJoinRequest(callId, requesterId, decision) {
 export async function publishTranscriptItem(callId, item) {
   if (!callId || !item?.id || !item?.text) return;
   try {
-    await setDoc(doc(db, 'calls', callId, 'transcripts', item.id), {
+    const payload = {
       id: item.id,
       speaker: item.speaker || 'Thành viên',
       text: item.text,
       time: item.time || '',
       timestamp: item.timestamp || Date.now(),
-    });
+    };
+    if (item.speakerId) payload.speakerId = item.speakerId;
+    if (item.speakerEmail) payload.speakerEmail = item.speakerEmail;
+    await setDoc(doc(db, 'calls', callId, 'transcripts', item.id), payload);
   } catch (err) {
     console.warn('[TranscriptSync] Lỗi lưu câu thoại lên Firestore:', err?.message || err);
   }
@@ -842,6 +907,118 @@ export function subscribeTranscriptItems(callId, onItemsChange) {
     },
     (err) => {
       console.warn('[TranscriptSync] Lỗi lắng nghe transcript Firestore:', err?.message || err);
+    }
+  );
+}
+
+/**
+ * 10. ĐỒNG BỘ TIN NHẮN TRÒ CHUYỆN 2 CHIỀU QUA FIRESTORE (Độc lập hoàn toàn với Transcript ghi âm)
+ * Lưu song song vào calls/{callId}/chatMessages (real-time phòng họp) và trường chatMessages trên meetings/{callId}
+ */
+export async function publishChatMessage(callId, message) {
+  if (!callId || !message?.id || !message?.text) return;
+  const payload = {
+    id: message.id,
+    sender: message.sender || 'Thành viên',
+    senderId: message.senderId || '',
+    text: message.text,
+    time: message.time || '',
+    timestamp: message.timestamp || Date.now(),
+  };
+
+  try {
+    await setDoc(doc(db, 'calls', callId, 'chatMessages', message.id), payload);
+  } catch (err) {
+    console.warn('[ChatSync] Lỗi lưu tin nhắn vào calls/chatMessages:', err?.message || err);
+  }
+
+  // Lưu độc lập ngay vào document meetings/{callId} và meeting_details/{callId}
+  try {
+    await setDoc(
+      doc(db, 'meetings', callId),
+      { chatMessages: arrayUnion(payload) },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[ChatSync] Lỗi lưu chatMessages vào meetings:', err?.message || err);
+  }
+
+  try {
+    await setDoc(
+      doc(db, 'meeting_details', callId),
+      { chatMessages: arrayUnion(payload) },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[ChatSync] Lỗi lưu chatMessages vào meeting_details:', err?.message || err);
+  }
+}
+
+export function subscribeChatMessages(callId, onMessagesChange) {
+  if (!callId) return () => {};
+  const chatCol = collection(db, 'calls', callId, 'chatMessages');
+
+  return onSnapshot(
+    chatCol,
+    (snapshot) => {
+      const items = [];
+      snapshot.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d?.text) {
+          items.push({ id: docSnap.id, ...d });
+        }
+      });
+      items.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+      if (onMessagesChange) onMessagesChange(items);
+    },
+    (err) => {
+      console.warn('[ChatSync] Lỗi lắng nghe chatMessages Firestore:', err?.message || err);
+    }
+  );
+}
+
+/**
+ * 11. ĐỒNG BỘ TÊN & THÔNG TIN ĐỐI TÁC P2P (Host/Guest) QUA FIRESTORE
+ * Đảm bảo cả 2 máy ở 2 mạng khác nhau luôn hiển thị đúng tên thật của tài khoản đối tác
+ */
+export async function saveCallPeerProfile(callId, isHost, profile) {
+  if (!callId || !profile?.name) return;
+  const field = isHost ? 'hostProfile' : 'guestProfile';
+  try {
+    await setDoc(
+      doc(db, 'calls', callId),
+      {
+        [field]: {
+          id: profile.id || '',
+          name: profile.name,
+          email: profile.email || '',
+          avatar: profile.avatar || '',
+          role: isHost ? 'Host · Chủ phòng' : 'Thành viên tham gia',
+        },
+      },
+      { merge: true }
+    );
+  } catch (err) {
+    console.warn('[PeerProfile] Lỗi lưu thông tin đối tác:', err?.message || err);
+  }
+}
+
+export function subscribeCallPeerProfiles(callId, onProfilesChange) {
+  if (!callId) return () => {};
+  return onSnapshot(
+    doc(db, 'calls', callId),
+    (snapshot) => {
+      if (!snapshot.exists()) return;
+      const data = snapshot.data();
+      if (onProfilesChange) {
+        onProfilesChange({
+          hostProfile: data?.hostProfile || null,
+          guestProfile: data?.guestProfile || null,
+        });
+      }
+    },
+    (err) => {
+      console.warn('[PeerProfile] Lỗi lắng nghe thông tin đối tác:', err?.message || err);
     }
   );
 }
