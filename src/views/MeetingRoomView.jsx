@@ -139,6 +139,7 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
     roomId,
     networkInfo,
     participants,
+    remotePeer,
     isMicOn,
     isCamOn,
     isScreenSharing,
@@ -670,7 +671,7 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
 
                 {/* Bottom-Left: Name tag */}
                 <div className="absolute bottom-3 left-3 flex items-center gap-2 px-3 py-1.5 rounded-2xl bg-slate-950/80 backdrop-blur-md border border-slate-800/80 text-xs font-semibold text-white shadow-lg">
-                  <span>Thành viên P2P (Đối tác)</span>
+                  <span>{remotePeer?.name || 'Đang đồng bộ tên...'}</span>
                   <div className="w-5 h-5 rounded-full flex items-center justify-center bg-slate-800 text-emerald-400">
                     <Mic className="w-3 h-3" />
                   </div>
@@ -775,7 +776,7 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
                           liveCaption.isRemote ? 'text-emerald-400' : 'text-amber-400'
                         }`}
                       >
-                        — {liveCaption.speaker} {liveCaption.isRemote ? '(Đối tác P2P)' : '(Bạn)'}
+                        — {liveCaption.speaker} {!liveCaption.isRemote && '(Bạn)'}
                       </span>
                     </p>
                   ) : (
@@ -1243,7 +1244,11 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
             }`}
           >
             <MessageSquare className="w-4 h-4" />
-            <span className="w-2 h-2 rounded-full bg-blue-400 absolute top-2.5 right-2.5 ring-2 ring-slate-900" />
+            {chatMessages.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-blue-500 text-white font-extrabold text-[10px] flex items-center justify-center ring-2 ring-slate-900">
+                {chatMessages.length}
+              </span>
+            )}
           </button>
 
           <button

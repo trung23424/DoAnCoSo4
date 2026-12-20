@@ -7,8 +7,10 @@ import {
   query,
   where,
   onSnapshot,
+  arrayUnion,
 } from 'firebase/firestore';
 import { db } from './firebase';
+import { dedupeTranscriptItems } from './aiService';
 
 /**
  * Service Quản lý Cuộc họp với Cloud Firestore
@@ -37,7 +39,7 @@ export const createMeetingInFirestore = async (config, currentUser) => {
 
   const hostId = currentUser?.id || currentUser?.uid || 'guest';
   const hostName = currentUser?.name || currentUser?.fullName || 'Thành viên VKU';
-  const hostEmail = currentUser?.email || 'user@vku.udn.vn';
+  const hostEmail = (currentUser?.email || 'user@vku.udn.vn').trim().toLowerCase();
 
   const newMeeting = {
     id: meetingId,
@@ -57,6 +59,8 @@ export const createMeetingInFirestore = async (config, currentUser) => {
     initialMic: config.initialMic !== undefined ? config.initialMic : true,
     initialCam: config.initialCam !== undefined ? config.initialCam : true,
     participants: [hostEmail],
+    participantIds: [hostId],
+    chatMessages: [],
     network: 'P2P Mesh WebRTC',
     createdAt: now.toISOString(),
   };
@@ -94,6 +98,7 @@ export const createMeetingInFirestore = async (config, currentUser) => {
         ],
       },
       transcript: [],
+      chatMessages: [],
       createdAt: now.toISOString(),
     });
   } catch (detailErr) {
@@ -121,39 +126,128 @@ export const getMeetingConfig = async (meetingId) => {
 };
 
 /**
+ * Ghi nhận thành viên tham gia phòng họp (kể cả Guest vào bằng mã/link mời)
+ * Để cuộc họp luôn xuất hiện trong "Cuộc họp gần đây" & "Meeting History" của cả Host và Guest
+ */
+export const addParticipantToMeeting = async (meetingId, user) => {
+  if (!meetingId || !user) return;
+  const userId = user.id || user.uid || '';
+  const userEmail = (user.email || '').trim().toLowerCase();
+  if (!userId && !userEmail) return;
+
+  const updates = {};
+  if (userId) updates.participantIds = arrayUnion(userId);
+  if (userEmail) updates.participants = arrayUnion(userEmail);
+
+  try {
+    await setDoc(doc(db, 'meetings', meetingId), updates, { merge: true });
+  } catch (err) {
+    console.warn('[MeetingsService] Lỗi lưu participant vào meetings:', err?.message || err);
+  }
+
+  try {
+    await setDoc(doc(db, 'meeting_details', meetingId), updates, { merge: true });
+  } catch (err) {
+    console.warn('[MeetingsService] Lỗi lưu participant vào meeting_details:', err?.message || err);
+  }
+};
+
+/**
  * 2. Lắng nghe danh sách cuộc họp CÁ NHÂN theo thời gian thực (onSnapshot)
- * Luôn lọc theo hostId === currentUser.id — đảm bảo Data Isolation
+ * Bao gồm cả cuộc họp do người dùng TẠO (hostId) VÀ cuộc họp THAM GIA QUA LINK/MÃ (participantIds / participants)
  * Dùng cho: Meeting History cá nhân & Dashboard Home
  */
 export const subscribeUserMeetings = (currentUser, callback) => {
-  if (!currentUser?.id && !currentUser?.uid) {
+  const userId = currentUser?.id || currentUser?.uid || '';
+  const userEmail = (currentUser?.email || '').trim().toLowerCase();
+  if (!userId && !userEmail) {
     callback([]);
     return () => {};
   }
 
-  const userId = currentUser.id || currentUser.uid;
   const meetingsCol = collection(db, 'meetings');
+  const hostMap = new Map();
+  const participantIdMap = new Map();
+  const participantEmailMap = new Map();
 
-  // Luôn chỉ lấy cuộc họp do chính tài khoản này làm Host
-  const q = query(meetingsCol, where('hostId', '==', userId));
-
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const meetings = [];
-      snapshot.forEach((docSnap) => {
-        meetings.push(docSnap.data());
+  const emitMerged = () => {
+    const mergedMap = new Map();
+    [hostMap, participantIdMap, participantEmailMap].forEach((source) => {
+      source.forEach((data, id) => {
+        mergedMap.set(id, data);
       });
+    });
+    const meetings = Array.from(mergedMap.values());
+    meetings.sort(
+      (a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0)
+    );
+    callback(meetings);
+  };
 
-      // Sắp xếp theo thời gian tạo mới nhất lên đầu
-      meetings.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      callback(meetings);
-    },
-    (err) => {
-      console.warn('Lỗi lắng nghe cuộc họp Firestore:', err);
-      callback([]);
-    }
-  );
+  const unsubscribers = [];
+
+  if (userId) {
+    unsubscribers.push(
+      onSnapshot(
+        query(meetingsCol, where('hostId', '==', userId)),
+        (snapshot) => {
+          hostMap.clear();
+          snapshot.forEach((docSnap) => {
+            hostMap.set(docSnap.id, docSnap.data());
+          });
+          emitMerged();
+        },
+        (err) => {
+          console.warn('Lỗi lắng nghe cuộc họp host Firestore:', err);
+          emitMerged();
+        }
+      )
+    );
+
+    unsubscribers.push(
+      onSnapshot(
+        query(meetingsCol, where('participantIds', 'array-contains', userId)),
+        (snapshot) => {
+          participantIdMap.clear();
+          snapshot.forEach((docSnap) => {
+            participantIdMap.set(docSnap.id, docSnap.data());
+          });
+          emitMerged();
+        },
+        (err) => {
+          console.warn('Lỗi lắng nghe cuộc họp tham gia (uid) Firestore:', err);
+          emitMerged();
+        }
+      )
+    );
+  }
+
+  if (userEmail) {
+    unsubscribers.push(
+      onSnapshot(
+        query(meetingsCol, where('participants', 'array-contains', userEmail)),
+        (snapshot) => {
+          participantEmailMap.clear();
+          snapshot.forEach((docSnap) => {
+            participantEmailMap.set(docSnap.id, docSnap.data());
+          });
+          emitMerged();
+        },
+        (err) => {
+          console.warn('Lỗi lắng nghe cuộc họp tham gia (email) Firestore:', err);
+          emitMerged();
+        }
+      )
+    );
+  }
+
+  return () => {
+    unsubscribers.forEach((unsub) => {
+      try {
+        unsub();
+      } catch (e) {}
+    });
+  };
 };
 
 /**
@@ -221,16 +315,31 @@ export const getMeetingDetailsFromFirestore = async (meetingId) => {
         ? meetingData.summary
         : detailsData.summary || meetingData.summary || {};
 
-    const finalTranscript =
+    const finalTranscript = dedupeTranscriptItems(
       detailsData.transcript?.length > 0
         ? detailsData.transcript
-        : meetingData.transcript || [];
+        : meetingData.transcript || []
+    );
+
+    const chatMap = new Map();
+    [
+      ...(Array.isArray(meetingData.chatMessages) ? meetingData.chatMessages : []),
+      ...(Array.isArray(detailsData.chatMessages) ? detailsData.chatMessages : []),
+    ].forEach((msg) => {
+      if (msg?.id && msg?.text) {
+        chatMap.set(msg.id, msg);
+      }
+    });
+    const finalChatMessages = Array.from(chatMap.values()).sort(
+      (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
+    );
 
     return {
       ...meetingData,
       ...detailsData,
       summary: finalSummary,
       transcript: finalTranscript,
+      chatMessages: finalChatMessages,
     };
   } catch (err) {
     console.warn('Lỗi đọc chi tiết cuộc họp từ Firestore:', err);

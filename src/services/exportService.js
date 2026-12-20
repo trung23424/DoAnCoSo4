@@ -25,6 +25,7 @@ export function generateMeetingHTML(meetingData) {
     attendees = [],
     aiSummary = {},
     transcript = [],
+    chatMessages = [],
   } = meetingData;
 
   const executive =
@@ -92,6 +93,21 @@ export function generateMeetingHTML(meetingData) {
           )
           .join('')
       : '<p style="color: #64748b; font-style: italic; font-size: 13px;">Không có bản ghi lời thoại chi tiết.</p>';
+
+  // Tạo danh sách tin nhắn Trò chuyện trong phòng (tách biệt với lời thoại ghi âm)
+  const chatRows =
+    Array.isArray(chatMessages) && chatMessages.length > 0
+      ? chatMessages
+          .map(
+            (msg) => `
+        <div style="margin-bottom: 8px; line-height: 1.5; font-size: 13px;">
+          <strong style="color: #4338ca;">[${msg.time || '00:00'}] ${msg.sender || msg.speaker || 'Thành viên'}:</strong>
+          <span style="color: #334155;">${msg.text || ''}</span>
+        </div>
+      `
+          )
+          .join('')
+      : '<p style="color: #64748b; font-style: italic; font-size: 13px;">Không có tin nhắn trong hộp Trò chuyện.</p>';
 
   return `
     <div class="meeting-document" style="font-family: 'Times New Roman', Times, serif; color: #0f172a; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 30px 40px; background: #ffffff;">
@@ -208,12 +224,22 @@ export function generateMeetingHTML(meetingData) {
       </div>
 
       <!-- 8. TOÀN VĂN LỜI THOẠI (TRANSCRIPT) -->
-      <div style="margin-bottom: 28px; page-break-inside: avoid;">
+      <div style="margin-bottom: 24px; page-break-inside: avoid;">
         <h2 style="font-size: 14px; font-weight: bold; text-transform: uppercase; color: #1e3a8a; border-bottom: 1.5px solid #1e3a8a; padding-bottom: 4px; margin-bottom: 10px;">
           VI. BẢN GHI LỜI THOẠI HỘI THOẠI (WHISPER STT TRANSCRIPT)
         </h2>
         <div style="background: #fafafa; border: 1px solid #e2e8f0; border-radius: 6px; padding: 14px; max-height: 400px; overflow-y: auto;">
           ${transcriptRows}
+        </div>
+      </div>
+
+      <!-- 8b. LỊCH SỬ TRÒ CHUYỆN TRONG PHÒNG (IN-ROOM CHAT) -->
+      <div style="margin-bottom: 28px; page-break-inside: avoid;">
+        <h2 style="font-size: 14px; font-weight: bold; text-transform: uppercase; color: #1e3a8a; border-bottom: 1.5px solid #1e3a8a; padding-bottom: 4px; margin-bottom: 10px;">
+          VII. NỘI DUNG TRÒ CHUYỆN TRONG PHÒNG (IN-ROOM CHAT)
+        </h2>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 14px; max-height: 400px; overflow-y: auto;">
+          ${chatRows}
         </div>
       </div>
 

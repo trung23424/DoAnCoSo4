@@ -21,6 +21,7 @@ import {
   FileAudio,
   Share2,
   RefreshCw,
+  MessageSquare,
 } from 'lucide-react';
 
 export default function MeetingDetailsView({
@@ -37,6 +38,9 @@ export default function MeetingDetailsView({
     transcriptSearch,
     setTranscriptSearch,
     filteredTranscript,
+    chatSearch,
+    setChatSearch,
+    filteredChatMessages,
     isPlaying,
     audioProgress,
     formattedCurrentTime,
@@ -296,9 +300,24 @@ export default function MeetingDetailsView({
             }`}
           >
             <FileText className="w-4 h-4 text-slate-600" />
-            <span>Full Transcript (Lời thoại Whisper)</span>
+            <span>Full Transcript (Lời thoại ghi âm)</span>
             <span className="text-[11px] bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full font-medium">
               {meeting.transcript?.length || 0}
+            </span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={`flex items-center gap-2 px-5 py-3 rounded-t-2xl font-bold text-sm transition-all border-b-2 -mb-px ${
+              activeTab === 'chat'
+                ? 'bg-white text-blue-900 border-blue-800 shadow-2xs'
+                : 'text-slate-500 hover:text-slate-800 border-transparent hover:bg-slate-100/60'
+            }`}
+          >
+            <MessageSquare className="w-4 h-4 text-blue-600" />
+            <span>Trò chuyện phòng họp</span>
+            <span className="text-[11px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full font-medium">
+              {meeting.chatMessages?.length || 0}
             </span>
           </button>
         </div>
@@ -424,8 +443,8 @@ export default function MeetingDetailsView({
                   </div>
                 </div>
               </>
-            ) : (
-              /* TAB 2: FULL TRANSCRIPT */
+            ) : activeTab === 'transcript' ? (
+              /* TAB 2: FULL TRANSCRIPT (CHỈ LỜI THOẠI GHI ÂM / CAPTION) */
               <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-sm space-y-5">
                 {/* Search bar inside transcript */}
                 <div className="relative">
@@ -443,7 +462,7 @@ export default function MeetingDetailsView({
                 <div className="space-y-4 pt-2">
                   {filteredTranscript.length === 0 ? (
                     <p className="text-center py-8 text-slate-400 text-sm">
-                      Không tìm thấy đoạn hội thoại nào phù hợp.
+                      Không tìm thấy đoạn hội thoại ghi âm nào phù hợp.
                     </p>
                   ) : (
                     filteredTranscript.map((line) => (
@@ -454,7 +473,7 @@ export default function MeetingDetailsView({
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
                             <span className="w-6 h-6 rounded-full bg-blue-800 text-white font-bold text-[10px] flex items-center justify-center">
-                              {line.speaker[0]}
+                              {(line.speaker || 'T')[0]}
                             </span>
                             <span className="font-bold text-xs text-slate-900">
                               {line.speaker}
@@ -466,6 +485,52 @@ export default function MeetingDetailsView({
                         </div>
                         <p className="text-sm text-slate-700 leading-relaxed pl-8">
                           {line.text}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            ) : (
+              /* TAB 3: IN-ROOM CHAT MESSAGES (ĐỘC LẬP VỚI LỜI THOẠI GHI ÂM) */
+              <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-sm space-y-5">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={chatSearch}
+                    onChange={(e) => setChatSearch(e.target.value)}
+                    placeholder="Tìm kiếm tin nhắn hoặc người gửi trong hộp Trò chuyện..."
+                    className="w-full pl-11 pr-4 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white transition-all shadow-inner/10"
+                  />
+                </div>
+
+                <div className="space-y-3 pt-2">
+                  {filteredChatMessages.length === 0 ? (
+                    <p className="text-center py-8 text-slate-400 text-sm">
+                      Chưa có tin nhắn nào trong hộp Trò chuyện của cuộc họp này.
+                    </p>
+                  ) : (
+                    filteredChatMessages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className="p-4 rounded-2xl bg-blue-50/40 border border-blue-100 hover:bg-blue-50/70 transition-colors space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-full bg-indigo-700 text-white font-bold text-[10px] flex items-center justify-center">
+                              {(msg.sender || msg.speaker || 'T')[0]}
+                            </span>
+                            <span className="font-bold text-xs text-slate-900">
+                              {msg.sender || msg.speaker}
+                            </span>
+                          </div>
+                          <span className="font-mono text-xs text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md font-semibold">
+                            {msg.time}
+                          </span>
+                        </div>
+                        <p className="text-sm text-slate-700 leading-relaxed pl-8">
+                          {msg.text}
                         </p>
                       </div>
                     ))
