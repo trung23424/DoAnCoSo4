@@ -372,7 +372,30 @@ export const updateMeetingDurationInFirestore = async (
 };
 
 /**
- * 6. Buộc kết thúc cuộc họp từ Admin Portal
+ * 6. Lưu trạng thái tick hoàn thành Action Items lên Firestore (meetings & meeting_details)
+ */
+export const updateMeetingActionItemsInFirestore = async (meetingId, actionItems = []) => {
+  if (!meetingId || !Array.isArray(actionItems)) return;
+  try {
+    await Promise.all([
+      setDoc(
+        doc(db, 'meeting_details', meetingId),
+        { summary: { actionItems } },
+        { merge: true }
+      ),
+      setDoc(
+        doc(db, 'meetings', meetingId),
+        { summary: { actionItems } },
+        { merge: true }
+      ),
+    ]);
+  } catch (err) {
+    console.warn('[MeetingsService] Lỗi cập nhật trạng thái Action Items:', err?.message || err);
+  }
+};
+
+/**
+ * 7. Buộc kết thúc cuộc họp từ Admin Portal
  * Cập nhật status: 'completed', gắn cờ isForceClosed: true, lưu thời điểm đóng
  */
 export const forceEndMeetingInFirestore = async (meetingId) => {

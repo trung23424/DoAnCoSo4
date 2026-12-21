@@ -1,6 +1,7 @@
 import {
   collection,
   getDocs,
+  getDoc,
   doc,
   setDoc,
   deleteDoc,
@@ -400,4 +401,50 @@ export const exportUsersToCSV = (users) => {
   URL.revokeObjectURL(url);
 
   return { fileName, totalUsers: users.length };
+};
+
+export const DEFAULT_AI_POLICIES = {
+  maxRecordMinutes: 90,
+  maxSummaryTokens: 16000,
+  retentionDays: 30,
+  autoAudioPurge: true,
+};
+
+/**
+ * Đọc chính sách AI Quota từ Cloud Firestore (system_config/ai_policies)
+ */
+export const fetchAiPoliciesFromFirestore = async () => {
+  try {
+    await waitForAuth();
+    const policyRef = doc(db, 'system_config', 'ai_policies');
+    const snap = await getDoc(policyRef);
+    if (snap.exists()) {
+      const merged = { ...DEFAULT_AI_POLICIES, ...snap.data() };
+      try {
+        localStorage.setItem('ai_smartmeet_ai_policies', JSON.stringify(merged));
+      } catch (e) {}
+      return merged;
+    }
+  } catch (err) {
+    console.warn('[AdminService] Không thể đọc AI policies từ Firestore:', err?.message || err);
+  }
+  return DEFAULT_AI_POLICIES;
+};
+
+/**
+ * Lưu chính sách AI Quota lên Cloud Firestore (system_config/ai_policies)
+ */
+export const saveAiPoliciesToFirestore = async (policies) => {
+  const payload = {
+    ...DEFAULT_AI_POLICIES,
+    ...(policies || {}),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    localStorage.setItem('ai_smartmeet_ai_policies', JSON.stringify(payload));
+  } catch (e) {}
+
+  await waitForAuth();
+  await setDoc(doc(db, 'system_config', 'ai_policies'), payload, { merge: true });
+  return payload;
 };

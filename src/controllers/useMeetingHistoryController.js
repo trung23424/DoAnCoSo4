@@ -141,8 +141,14 @@ export default function useMeetingHistoryController(currentUser) {
 
   // Thống kê số liệu động thực tế từ dữ liệu Firestore
   const stats = useMemo(() => {
+    const isMeetingAiReady = (m) =>
+      m.hasAiSummary === true ||
+      m.status === 'completed' ||
+      m.summaryStatus === 'AI Minutes ready' ||
+      Boolean(m.summary?.executive || m.summary?.overview);
+
     const total = meetings.length;
-    const readyCount = meetings.filter((m) => m.status === 'ready').length;
+    const readyCount = meetings.filter(isMeetingAiReady).length;
     const processingCount = meetings.filter((m) => m.status === 'processing').length;
 
     // 1. Tính tổng thời lượng thực tế của tất cả cuộc họp (tính bằng giây)
@@ -245,8 +251,16 @@ export default function useMeetingHistoryController(currentUser) {
       );
     }
 
-    // 2. Lọc theo Status
-    if (statusFilter !== 'all') {
+    // 2. Lọc theo Status (khớp với logic đếm readyCount ở trên)
+    if (statusFilter === 'ready') {
+      result = result.filter(
+        (meeting) =>
+          meeting.hasAiSummary === true ||
+          meeting.status === 'completed' ||
+          meeting.summaryStatus === 'AI Minutes ready' ||
+          Boolean(meeting.summary?.executive || meeting.summary?.overview)
+      );
+    } else if (statusFilter !== 'all') {
       result = result.filter((meeting) => meeting.status === statusFilter);
     }
 

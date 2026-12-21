@@ -21,46 +21,10 @@ export default function AdminOverviewTab({
   const liveCount = liveMeetings.length;
   const totalMeetings = activeMeetings.length;
 
-  // 3. Tính toán tổng thời lượng ghi âm & Whisper STT thực tế
-  const { totalAudioDisplay, storageDisplay } = useMemo(() => {
-    const totalSeconds = activeMeetings.reduce((acc, m) => {
-      if (m.durationSeconds && !isNaN(m.durationSeconds) && Number(m.durationSeconds) > 0) {
-        return acc + Number(m.durationSeconds);
-      }
-      if (m.duration && typeof m.duration === 'string') {
-        const parts = m.duration.split(':');
-        if (parts.length === 2) {
-          const mins = parseInt(parts[0], 10) || 0;
-          const secs = parseInt(parts[1], 10) || 0;
-          if (mins > 0 || secs > 0) return acc + mins * 60 + secs;
-        }
-      }
-      // Ước lượng 180s (3 phút) cho mỗi phiên họp thử nghiệm
-      return acc + 180;
-    }, 0);
-
-    const hours = (totalSeconds / 3600).toFixed(1);
-    const audioDisplay =
-      totalSeconds >= 3600
-        ? `${hours} giờ`
-        : `${Math.max(1, Math.round(totalSeconds / 60))} phút`;
-
-    // Ước lượng dung lượng âm thanh WAV 16kHz mono (~32KB/giây)
-    const totalStorageMB = (totalSeconds * 32) / 1024;
-    const storDisplay =
-      totalStorageMB >= 1024
-        ? `${(totalStorageMB / 1024).toFixed(1)} GB`
-        : `${totalStorageMB.toFixed(0)} MB`;
-
-    return { totalAudioDisplay: audioDisplay, storageDisplay: storDisplay };
-  }, [activeMeetings]);
-
-  // 4. Tính toán lượng Tokens Gemini LLM đã xử lý
-  // Trung bình ~2,800 tokens (transcript + biên bản) cho mỗi cuộc họp
-  const tokensDisplay = useMemo(() => {
-    const estimated = totalMeetings * 2800;
-    return estimated > 0 ? estimated.toLocaleString('vi-VN') : '0';
-  }, [totalMeetings]);
+  // 3. Lấy số liệu thời lượng, dung lượng & Gemini Tokens thật đã tính từ Firestore (useAdminController)
+  const totalAudioDisplay = metrics?.totalWhisperHours || '0 phút';
+  const storageDisplay = metrics?.storageUsed || '0.0 MB';
+  const tokensDisplay = String(metrics?.geminiTokensUsed || '0 Tokens').replace(/\s*Tokens$/i, '');
 
   // Sắp xếp đưa phòng đang chạy lên đầu, phòng đã đóng xuống dưới
   const sortedMeetings = useMemo(() => {

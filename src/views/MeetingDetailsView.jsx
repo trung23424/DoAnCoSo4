@@ -31,6 +31,7 @@ export default function MeetingDetailsView({
 }) {
   const {
     meeting,
+    isLoading,
     activeTab,
     setActiveTab,
     actionItems,
@@ -59,10 +60,28 @@ export default function MeetingDetailsView({
     handleExportWord,
   } = useMeetingDetailsController(meetingId, audioResult);
 
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-3 text-slate-600">
+        <RefreshCw className="w-6 h-6 text-blue-600 animate-spin" />
+        <p className="text-sm font-medium">Đang tải biên bản cuộc họp từ Cloud Firestore...</p>
+      </div>
+    );
+  }
+
   if (!meeting) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <p className="text-slate-500">Không tìm thấy thông tin cuộc họp.</p>
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50 gap-4">
+        <p className="text-slate-500 font-medium">Không tìm thấy thông tin cuộc họp này.</p>
+        {onBack && (
+          <button
+            onClick={onBack}
+            className="px-4 py-2 rounded-xl bg-blue-800 hover:bg-blue-900 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Quay lại Dashboard</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -550,29 +569,41 @@ export default function MeetingDetailsView({
               </div>
 
               <div className="space-y-3 text-xs">
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Mô hình Nhận dạng (STT):</span>
-                  <span className="font-semibold text-slate-800">OpenAI Whisper (medium)</span>
+                  <span className="font-semibold text-slate-800 text-right">
+                    {meeting.metrics?.whisperModel || 'Live Speech-to-Text (vi-VN)'}
+                  </span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Mô hình Tóm tắt (LLM):</span>
-                  <span className="font-semibold text-slate-800">
+                  <span className="font-semibold text-slate-800 text-right">
                     {meeting.metrics?.llmModel || meeting.aiSummary?.aiModel || 'Google Gemini'}
                   </span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
-                  <span className="text-slate-500">Độ chính xác tiếng Việt:</span>
-                  <span className="font-semibold text-emerald-700">~98.4%</span>
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
+                  <span className="text-slate-500">Tổng số từ đã phân tích:</span>
+                  <span className="font-semibold text-emerald-700">
+                    {typeof meeting.metrics?.wordCount === 'number'
+                      ? `${meeting.metrics.wordCount} từ`
+                      : '--'}
+                  </span>
                 </div>
-                <div className="flex justify-between py-1.5 border-b border-slate-100">
+                <div className="flex justify-between gap-3 py-1.5 border-b border-slate-100">
                   <span className="text-slate-500">Thời gian tạo tóm tắt:</span>
-                  <span className="font-semibold text-slate-800">1.8 giây</span>
+                  <span className="font-semibold text-slate-800">
+                    {meeting.metrics?.processingTime || '--'}
+                  </span>
                 </div>
-                <div className="flex justify-between py-1.5">
+                <div className="flex justify-between gap-3 py-1.5">
                   <span className="text-slate-500">Tệp ghi âm gốc:</span>
-                  <span className="font-mono font-medium text-blue-800 flex items-center gap-1">
-                    <FileAudio className="w-3.5 h-3.5" />
-                    <span>recording_45m.wav</span>
+                  <span className="font-mono font-medium text-blue-800 flex items-center gap-1 truncate max-w-[180px]">
+                    <FileAudio className="w-3.5 h-3.5 flex-shrink-0" />
+                    <span className="truncate">
+                      {activeAudio?.fileName ||
+                        meeting.metrics?.audioFileName ||
+                        `recording_${meeting.id}.webm`}
+                    </span>
                   </span>
                 </div>
               </div>

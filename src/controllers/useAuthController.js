@@ -5,10 +5,10 @@ import { loginWithEmail, registerWithEmail } from '../services/authService';
 export default function useAuthController({ onLoginSuccess }) {
   const [mode, setMode] = useState('signin'); // 'signin' | 'signup'
 
-  const [email, setEmail] = useState('nhitt.24ai@vku.udn.vn');
-  const [password, setPassword] = useState('123456');
-  const [fullName, setFullName] = useState('Trần Thị Thảo Nhi');
-  const [studentId, setStudentId] = useState('24AI009');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [studentId, setStudentId] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
@@ -19,15 +19,6 @@ export default function useAuthController({ onLoginSuccess }) {
   // Chuyển đổi giữa Đăng nhập và Đăng ký
   const toggleMode = () => {
     setMode((prev) => (prev === 'signin' ? 'signup' : 'signin'));
-    setError(null);
-  };
-
-  // Điền nhanh tài khoản demo
-  const handleQuickFill = (demoUser) => {
-    setEmail(demoUser.email);
-    setPassword(demoUser.password || '123456');
-    setFullName(demoUser.fullName);
-    setStudentId(demoUser.studentId || '24AI009');
     setError(null);
   };
 
@@ -103,9 +94,7 @@ export default function useAuthController({ onLoginSuccess }) {
     error,
     isLoading,
     toggleMode,
-    handleQuickFill,
     handleSubmit,
-    demoUsers: authData.demoUsers,
     features: authData.features,
   };
 }

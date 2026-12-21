@@ -12,6 +12,9 @@ import {
   createUserInFirestore,
   updateUserInFirestore,
   exportUsersToCSV,
+  DEFAULT_AI_POLICIES,
+  fetchAiPoliciesFromFirestore,
+  saveAiPoliciesToFirestore,
 } from '../services/adminService';
 
 export default function useAdminController() {
@@ -47,12 +50,14 @@ export default function useAdminController() {
 
   const [aiEngineStats] = useState(adminData.aiEngineStats);
 
-  // AI Policies
-  const [policies, setPolicies] = useState({
-    maxRecordMinutes: 90,
-    maxSummaryTokens: 16000,
-    retentionDays: 30,
-    autoAudioPurge: true,
+  // AI Policies (ưu tiên nạp cache để hiển thị tức thì, sau đó đồng bộ Firestore)
+  const [policies, setPolicies] = useState(() => {
+    try {
+      const cached = localStorage.getItem('ai_smartmeet_ai_policies');
+      return cached ? { ...DEFAULT_AI_POLICIES, ...JSON.parse(cached) } : DEFAULT_AI_POLICIES;
+    } catch (e) {
+      return DEFAULT_AI_POLICIES;
+    }
   });
 
   // Tìm kiếm và lọc người dùng
@@ -124,6 +129,19 @@ export default function useAdminController() {
     });
 
     return () => unsubscribe && unsubscribe();
+  }, []);
+
+  // Tải Chính sách AI Quota thực tế từ Cloud Firestore
+  useEffect(() => {
+    let isMounted = true;
+    fetchAiPoliciesFromFirestore().then((loaded) => {
+      if (isMounted && loaded) {
+        setPolicies(loaded);
+      }
+    });
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   // Mở modal tạo người dùng mới
@@ -251,11 +269,18 @@ export default function useAdminController() {
     }
   };
 
-  // Cập nhật chính sách AI Quota
-  const handleSavePolicies = (newPolicies) => {
+  // Cập nhật chính sách AI Quota & lưu bền vững lên Cloud Firestore
+  const handleSavePolicies = async (newPolicies) => {
     setPolicies(newPolicies);
     setIsPolicyModalOpen(false);
-    showToast('Đã cập nhật chính sách hạn mức AI thành công!');
+    try {
+      const saved = await saveAiPoliciesToFirestore(newPolicies);
+      setPolicies(saved);
+      showToast('Đã lưu chính sách hạn mức AI lên Cloud Firestore!');
+    } catch (err) {
+      console.warn('Lỗi lưu AI policies:', err);
+      showToast('Đã cập nhật tạm thời (không thể đồng bộ Firestore lúc này)');
+    }
   };
 
   // Buộc kết thúc cuộc họp đang diễn ra (Admin Force End trên Cloud Firestore)
@@ -303,11 +328,68 @@ export default function useAdminController() {
     return result;
   }, [users, userSearch, roleFilter]);
 
+  // Tính toán số liệu AI Quota thực tế từ danh sách cuộc họp trên Firestore
+  const computedMetrics = useMemo(() => {
+    let totalSeconds = 0;
+    let totalWords = 0;
+    let completedAiCount = 0;
+
+    activeMeetings.forEach((m) => {
+      if (typeof m.durationSeconds === 'number' && m.durationSeconds > 0) {
+        totalSeconds += m.durationSeconds;
+      } else if (typeof m.duration === 'string' && m.duration.includes(':')) {
+        const parts = m.duration.split(':').map((n) => parseInt(n, 10) || 0);
+        if (parts.length === 2) totalSeconds += parts[0] * 60 + parts[1];
+      }
+
+      if (typeof m.wordCount === 'number' && m.wordCount > 0) {
+        totalWords += m.wordCount;
+      } else if (Array.isArray(m.transcript)) {
+        m.transcript.forEach((t) => {
+          totalWords += (t?.text || '').trim().split(/\s+/).filter(Boolean).length;
+        });
+      }
+
+      if (m.hasAiSummary || m.status === 'completed' || m.summary?.executive) {
+        completedAiCount += 1;
+      }
+    });
+
+    const totalMinutes = Math.floor(totalSeconds / 60);
+    const remSec = totalSeconds % 60;
+    const totalWhisperHours =
+      totalSeconds === 0
+        ? '0 phút'
+        : totalMinutes >= 60
+        ? `${(totalSeconds / 3600).toFixed(1)} giờ`
+        : `${totalMinutes} phút ${remSec}s`;
+
+    // Ước tính token tiếng Việt (~1.5 token/từ + 350 token prompt/biên bản)
+    const estimatedTokens = Math.round(totalWords * 1.5 + completedAiCount * 350);
+    const geminiTokensUsed = `${estimatedTokens.toLocaleString('vi-VN')} Tokens`;
+
+    const storageMb = totalSeconds > 0 ? (totalSeconds / 60) * 1.88 : 0;
+    const storageUsed =
+      storageMb >= 1024
+        ? `${(storageMb / 1024).toFixed(2)} GB`
+        : `${storageMb.toFixed(1)} MB`;
+
+    return {
+      ...metrics,
+      totalUsers: users.length || metrics.totalUsers,
+      totalMeetings: activeMeetings.length,
+      completedAiCount,
+      totalWhisperHours,
+      geminiTokensUsed,
+      storageUsed,
+    };
+  }, [metrics, users.length, activeMeetings]);
+
   return {
     adminTab,
     setAdminTab,
     users,
-    metrics,
+    metrics: computedMetrics,
     aiEngineStats,
     policies,
     activeMeetings,

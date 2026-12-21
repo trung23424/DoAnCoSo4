@@ -677,6 +677,8 @@ export async function generateMeetingSummaryWithGemini(
   transcriptList = [],
   options = {}
 ) {
+  const aiStartMs = Date.now();
+  const formatElapsed = () => `${Math.max(0.1, (Date.now() - aiStartMs) / 1000).toFixed(1)} giây`;
   const {
     meetingTitle = 'Cuộc họp nhóm VKU',
     hostName = 'Thành viên VKU',
@@ -810,12 +812,15 @@ Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về Đ�
           const parsed = parseJsonSafely(candidateText);
           if (parsed?.executive) {
             console.log(`[Gemini AI] Tạo biên bản thành công từ ${modelId}!`);
-            return normalizeSummaryResult(
-              parsed,
-              hostName,
-              `Google Gemini (${modelId})`,
-              'gemini'
-            );
+            return {
+              ...normalizeSummaryResult(
+                parsed,
+                hostName,
+                `Google Gemini (${modelId})`,
+                'gemini'
+              ),
+              processingTime: formatElapsed(),
+            };
           }
         } else {
           const errText = await response.text();
@@ -874,12 +879,15 @@ Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về Đ�
         const parsed = parseJsonSafely(contentText);
         if (parsed?.executive) {
           console.log(`[AI Summary] Tạo biên bản thành công từ ${modelLabel}!`);
-          return normalizeSummaryResult(
-            parsed,
-            hostName,
-            modelLabel,
-            isGroqKey ? 'groq' : 'openai'
-          );
+          return {
+            ...normalizeSummaryResult(
+              parsed,
+              hostName,
+              modelLabel,
+              isGroqKey ? 'groq' : 'openai'
+            ),
+            processingTime: formatElapsed(),
+          };
         }
       } else {
         console.warn(
@@ -894,7 +902,10 @@ Hãy tuân thủ đúng các yêu cầu chỉ thị ở trên và trả về Đ�
 
   // TẦNG 3: Fallback Semantic Heuristic khi không có key hoặc mất mạng
   console.log('[Gemini AI] Kích hoạt bộ sinh tóm tắt ngữ cảnh nội bộ (Smart Fallback)...');
-  return generateContextualFallbackSummary(validTranscripts, meetingTitle, hostName, validChats);
+  return {
+    ...generateContextualFallbackSummary(validTranscripts, meetingTitle, hostName, validChats),
+    processingTime: formatElapsed(),
+  };
 }
 
 /**
@@ -1153,6 +1164,15 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       avatar: name.slice(0, 2).toUpperCase(),
     }));
 
+    // Tính số từ thực tế & thông số xử lý AI thực tế
+    const wordCount = [...mergedTranscript, ...mergedChatMessages].reduce((sum, item) => {
+      const words = (item?.text || '').trim().split(/\s+/).filter(Boolean);
+      return sum + words.length;
+    }, 0);
+    const processingTime = aiSummary?.processingTime || extraData?.processingTime || '';
+    const sttModel = extraData?.sttModel || 'Live Speech-to-Text (vi-VN)';
+    const audioFileName = extraData?.audioFileName || `recording_${meetingId}.webm`;
+
     // 1. Cập nhật vào collection 'meetings' (lưu transcript và chatMessages thành 2 trường độc lập)
     const meetingRef = doc(db, 'meetings', meetingId);
     const meetingPayload = {
@@ -1167,6 +1187,10 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       attendees: attendeesList,
       aiModel: aiModelUsed,
       aiProvider: aiProviderUsed,
+      wordCount,
+      sttModel,
+      audioFileName,
+      ...(processingTime ? { processingTime } : {}),
       updatedAt: serverTimestamp(),
     };
     if (extraData?.duration) {
@@ -1192,6 +1216,10 @@ export async function saveMeetingSummaryToFirestore(meetingId, aiSummary, transc
       attendees: attendeesList,
       aiModel: aiModelUsed,
       aiProvider: aiProviderUsed,
+      wordCount,
+      sttModel,
+      audioFileName,
+      ...(processingTime ? { processingTime } : {}),
       updatedAt: serverTimestamp(),
     };
     if (extraData?.duration) {

@@ -662,7 +662,7 @@ export default function MeetingRoomView({ onMeetingFinished, onExitRoom, roomCon
                 {/* Top-Right: P2P Connected Badge */}
                 <div className="absolute top-3 right-3 flex items-center gap-1.5">
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-950/80 backdrop-blur-md text-[10px] font-mono text-emerald-300 border border-emerald-500/40">
-                    P2P Connected · 14ms
+                    P2P Connected{networkInfo?.latency && networkInfo.latency !== '--' ? ` · ${networkInfo.latency}` : ''}
                   </span>
                   <div className="p-1 rounded-full bg-slate-950/70 backdrop-blur-md text-emerald-400">
                     <Activity className="w-3.5 h-3.5" />

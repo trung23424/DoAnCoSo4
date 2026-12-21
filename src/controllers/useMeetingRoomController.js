@@ -101,6 +101,7 @@ export default function useMeetingRoomController({
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [recordedAudioData, setRecordedAudioData] = useState(null);
+  const [networkLatencyMs, setNetworkLatencyMs] = useState(null);
 
   // Phòng chờ duyệt tham gia (Waiting Room - kiểu Google Meet)
   const isHostUser = roomConfig?.isHost !== false;
@@ -1064,6 +1065,7 @@ export default function useMeetingRoomController({
         (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
       );
 
+      let usedWhisper = false;
       // Chỉ gọi Whisper STT nếu LiveSTT 2 bên chưa thu được câu thoại nào
       // (Tránh Whisper gán toàn bộ câu nói của 2 người thành 1 tên người nói duy nhất)
       if (transcriptsToProcess.length === 0) {
@@ -1081,6 +1083,7 @@ export default function useMeetingRoomController({
                 : whisperResult;
             if (realSpeechItems.length > 0) {
               transcriptsToProcess = realSpeechItems;
+              usedWhisper = true;
             }
           }
         } catch (whisperErr) {
@@ -1105,6 +1108,9 @@ export default function useMeetingRoomController({
           hostName: isHostUser ? speakerName : undefined,
           aiModel: aiSummary?.aiModel,
           aiProvider: aiSummary?.aiProvider,
+          processingTime: aiSummary?.processingTime,
+          sttModel: usedWhisper ? 'Whisper STT (Cloud/Fallback)' : 'Live Speech-to-Text (vi-VN)',
+          audioFileName: audioResult?.fileName || `recording_${roomId}.webm`,
           chatMessages: mergedChatMessages,
         });
 
@@ -1193,6 +1199,43 @@ export default function useMeetingRoomController({
     return lines.join('\n');
   };
 
+  // Đo độ trễ RTT thực tế từ WebRTC stats khi đã kết nối P2P
+  useEffect(() => {
+    if (connectionStatus !== 'connected') {
+      setNetworkLatencyMs(null);
+      return;
+    }
+
+    let isCancelled = false;
+    const measureLatency = async () => {
+      const pc = pcRef.current;
+      if (!pc || typeof pc.getStats !== 'function') return;
+      try {
+        const stats = await pc.getStats();
+        let activeRttMs = null;
+        stats.forEach((report) => {
+          if (
+            report.type === 'candidate-pair' &&
+            (report.nominated || report.state === 'succeeded') &&
+            typeof report.currentRoundTripTime === 'number'
+          ) {
+            activeRttMs = Math.max(1, Math.round(report.currentRoundTripTime * 1000));
+          }
+        });
+        if (!isCancelled && activeRttMs !== null) {
+          setNetworkLatencyMs(activeRttMs);
+        }
+      } catch (e) {}
+    };
+
+    measureLatency();
+    const timer = setInterval(measureLatency, 3000);
+    return () => {
+      isCancelled = true;
+      clearInterval(timer);
+    };
+  }, [connectionStatus]);
+
   // Thông tin mạng P2P hiển thị
   const p2pNetworkInfo = {
     ...meetingRoomData.network,
@@ -1206,7 +1249,12 @@ export default function useMeetingRoomController({
         : connectionStatus === 'requesting-media'
         ? 'Requesting Media Device...'
         : 'Standby / Waiting Peer',
-    latency: connectionStatus === 'connected' ? '14ms' : '--',
+    latency:
+      connectionStatus === 'connected'
+        ? typeof networkLatencyMs === 'number'
+          ? `${networkLatencyMs}ms`
+          : 'Đang đo...'
+        : '--',
   };
 
   // Danh sách thành viên thực tế đang tham gia trong phòng

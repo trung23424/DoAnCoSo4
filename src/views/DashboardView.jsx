@@ -119,11 +119,6 @@ export default function DashboardView({
                     <span>Start New Meeting</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
-
-                  <div className="flex items-center gap-2 text-xs font-medium text-slate-600 bg-white/70 px-3 py-2 rounded-full border border-slate-200/60">
-                    <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-                    <span>3 colleagues are in a meeting now</span>
-                  </div>
                 </div>
               </div>
 

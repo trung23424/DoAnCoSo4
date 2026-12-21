@@ -1,6 +1,9 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
 import meetingDetailsMock from '../models/meetingDetailsMock.json';
-import { getMeetingDetailsFromFirestore } from '../services/meetingsService';
+import {
+  getMeetingDetailsFromFirestore,
+  updateMeetingActionItemsInFirestore,
+} from '../services/meetingsService';
 import { exportMeetingToWord, exportMeetingToPDF } from '../services/exportService';
 import {
   generateMeetingSummaryWithGemini,
@@ -13,17 +16,14 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     audioResult ||
     (typeof window !== 'undefined' ? window.__latestMeetingAudio : null);
 
-  const [meetingData, setMeetingData] = useState(
-    meetingDetailsMock[meetingId] || meetingDetailsMock['asm-8f2k1q']
-  );
+  const [meetingData, setMeetingData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
 
   // State quản lý Tab hiển thị ('summary' | 'transcript')
   const [activeTab, setActiveTab] = useState('summary');
 
   // State Action Items (cho phép tick hoàn thành)
-  const [actionItems, setActionItems] = useState(
-    meetingData?.aiSummary?.actionItems || []
-  );
+  const [actionItems, setActionItems] = useState([]);
 
   // State tìm kiếm trong bản ghi lời thoại (Transcript) và Trò chuyện (Chat)
   const [transcriptSearch, setTranscriptSearch] = useState('');
@@ -120,7 +120,11 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     let isMounted = true;
 
     async function fetchMeetingDetails() {
-      if (!meetingId) return;
+      if (!meetingId) {
+        setIsLoading(false);
+        return;
+      }
+      setIsLoading(true);
 
       // 1. Thử tải dữ liệu từ Cloud Firestore
       try {
@@ -144,12 +148,36 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
             firestoreDetails.summary?.aiModel ||
             'Google Gemini';
 
+          const realTranscript =
+            Array.isArray(firestoreDetails.transcript) && firestoreDetails.transcript.length > 0
+              ? firestoreDetails.transcript
+              : Array.isArray(firestoreDetails.chatMessages) && firestoreDetails.chatMessages.length > 0
+              ? []
+              : [
+                  {
+                    id: 'tr-1',
+                    speaker: hostName,
+                    time: '00:05',
+                    text: `Chào tất cả mọi người, chúng ta bắt đầu cuộc họp "${firestoreDetails.title}". Trợ lý AI SmartMeet đang lắng nghe và ghi nhận nội dung.`,
+                  },
+                ];
+          const realChats = Array.isArray(firestoreDetails.chatMessages)
+            ? firestoreDetails.chatMessages
+            : [];
+          const computedWordCount =
+            typeof firestoreDetails.wordCount === 'number'
+              ? firestoreDetails.wordCount
+              : [...realTranscript, ...realChats].reduce((sum, item) => {
+                  const words = (item?.text || '').trim().split(/\s+/).filter(Boolean);
+                  return sum + words.length;
+                }, 0);
+
           const formatted = {
             id: firestoreDetails.meetingId || meetingId,
             title: firestoreDetails.title || 'Cuộc họp trực tuyến',
             date: firestoreDetails.date || 'Hôm nay',
             time: 'Vừa hoàn thành',
-            duration: firestoreDetails.duration || '35 phút',
+            duration: firestoreDetails.duration || '00:00',
             host: hostName,
             attendees: realAttendees,
             aiSummary: {
@@ -172,43 +200,34 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
               actionItems: firestoreDetails.summary?.actionItems || [],
               aiModel: realLlmModel,
             },
-            transcript:
-              Array.isArray(firestoreDetails.transcript) && firestoreDetails.transcript.length > 0
-                ? firestoreDetails.transcript
-                : Array.isArray(firestoreDetails.chatMessages) && firestoreDetails.chatMessages.length > 0
-                ? []
-                : [
-                    {
-                      id: 'tr-1',
-                      speaker: hostName,
-                      time: '00:05',
-                      text: `Chào tất cả mọi người, chúng ta bắt đầu cuộc họp "${firestoreDetails.title}". Trợ lý AI SmartMeet đang lắng nghe và ghi nhận nội dung.`,
-                    },
-                  ],
-            chatMessages: Array.isArray(firestoreDetails.chatMessages)
-              ? firestoreDetails.chatMessages
-              : [],
+            transcript: realTranscript,
+            chatMessages: realChats,
             metrics: {
-              wordCount: 1420,
-              accuracy: '98.4%',
-              whisperModel: 'OpenAI Whisper / Live STT',
+              wordCount: computedWordCount,
+              processingTime: firestoreDetails.processingTime || '--',
+              whisperModel: firestoreDetails.sttModel || 'Live Speech-to-Text (vi-VN)',
               llmModel: realLlmModel,
+              audioFileName:
+                firestoreDetails.audioFileName ||
+                `recording_${firestoreDetails.meetingId || meetingId}.webm`,
             },
           };
 
           setMeetingData(formatted);
           setActionItems(formatted.aiSummary?.actionItems || []);
+          setIsLoading(false);
           return;
         }
       } catch (err) {
         console.warn('Lỗi đọc chi tiết cuộc họp từ Firestore:', err);
       }
 
-      // 2. Dự phòng nếu là ID mock có sẵn
-      const mock = meetingDetailsMock[meetingId] || meetingDetailsMock['asm-8f2k1q'];
+      // 2. Dự phòng nếu đúng là ID mẫu có sẵn
+      const mock = meetingDetailsMock[meetingId] || null;
       if (isMounted) {
-        setMeetingData({ ...mock, chatMessages: mock?.chatMessages || [] });
+        setMeetingData(mock ? { ...mock, chatMessages: mock?.chatMessages || [] } : null);
         setActionItems(mock?.aiSummary?.actionItems || []);
+        setIsLoading(false);
       }
     }
 
@@ -219,13 +238,27 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
     };
   }, [meetingId]);
 
-  // Toggle trạng thái hoàn thành của Action Item
+  // Toggle trạng thái hoàn thành của Action Item & lưu đồng bộ lên Firestore
   const toggleActionItem = (id) => {
-    setActionItems((prev) =>
-      prev.map((item) =>
+    setActionItems((prev) => {
+      const nextItems = prev.map((item) =>
         item.id === id ? { ...item, completed: !item.completed } : item
-      )
-    );
+      );
+      setMeetingData((prevMeeting) =>
+        prevMeeting
+          ? {
+              ...prevMeeting,
+              aiSummary: {
+                ...(prevMeeting.aiSummary || {}),
+                actionItems: nextItems,
+              },
+            }
+          : prevMeeting
+      );
+      const targetId = meetingData?.id || meetingId;
+      updateMeetingActionItemsInFirestore(targetId, nextItems);
+      return nextItems;
+    });
   };
 
   // Đọc nội dung tóm tắt bằng giọng đọc AI (Text-to-Speech)
@@ -391,8 +424,16 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
         hostName,
         aiModel: aiSummary?.aiModel,
         aiProvider: aiSummary?.aiProvider,
+        processingTime: aiSummary?.processingTime,
+        sttModel: meetingData.metrics?.whisperModel,
+        audioFileName: meetingData.metrics?.audioFileName,
         chatMessages,
       });
+
+      const updatedWordCount = [...transcriptList, ...chatMessages].reduce((sum, item) => {
+        const words = (item?.text || '').trim().split(/\s+/).filter(Boolean);
+        return sum + words.length;
+      }, 0);
 
       setMeetingData((prev) =>
         prev
@@ -408,6 +449,8 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
               },
               metrics: {
                 ...(prev.metrics || {}),
+                wordCount: updatedWordCount,
+                processingTime: aiSummary.processingTime || prev.metrics?.processingTime || '--',
                 llmModel: aiSummary.aiModel || 'Google Gemini',
               },
             }
@@ -426,6 +469,7 @@ export default function useMeetingDetailsController(meetingId = 'asm-8f2k1q', au
   return {
     meeting: meetingData,
     meetingData,
+    isLoading,
     activeTab,
     setActiveTab,
     actionItems,

@@ -26,7 +26,7 @@ export default function CreateMeetingModal({ isOpen, onClose, onConfirm }) {
     return id;
   };
 
-  const [title, setTitle] = useState('Họp thảo luận tiến độ Sprint 15');
+  const [title, setTitle] = useState('');
   const [roomId, setRoomId] = useState(generateRoomId);
   const [language, setLanguage] = useState('vi'); // 'vi' | 'en'
   const [autoRecord, setAutoRecord] = useState(true);

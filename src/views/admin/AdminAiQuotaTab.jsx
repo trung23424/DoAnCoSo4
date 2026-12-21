@@ -63,15 +63,19 @@ export default function AdminAiQuotaTab({
         {/* 3 Metric Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-            <div className="text-xs text-slate-400">Tổng thời lượng Whisper STT</div>
+            <div className="text-xs text-slate-400">Tổng thời lượng ghi âm & STT</div>
             <div className="text-xl font-extrabold text-white">{metrics.totalWhisperHours}</div>
-            <div className="text-[11px] text-emerald-400">Tỷ lệ chính xác tiếng Việt: 98.4%</div>
+            <div className="text-[11px] text-emerald-400">
+              {metrics.totalMeetings || 0} cuộc họp đã ghi nhận trên Firestore
+            </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
-            <div className="text-xs text-slate-400">Tokens Gemini 1.5 Pro đã dùng</div>
+            <div className="text-xs text-slate-400">Ước tính Tokens Gemini đã dùng</div>
             <div className="text-xl font-extrabold text-white">{metrics.geminiTokensUsed}</div>
-            <div className="text-[11px] text-purple-400">Hạn mức miễn phí: 15 RPM</div>
+            <div className="text-[11px] text-purple-400">
+              {metrics.completedAiCount || 0} biên bản AI đã tóm tắt (Gemini Flash)
+            </div>
           </div>
 
           <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 space-y-1">
@@ -117,7 +121,7 @@ export default function AdminAiQuotaTab({
             <div className="flex items-center justify-between p-3.5 rounded-xl bg-slate-900 border border-slate-800">
               <div className="space-y-0.5">
                 <span className="font-medium text-slate-200">Hạn mức Token tóm tắt tối đa cho 1 biên bản:</span>
-                <p className="text-[11px] text-slate-500">Ngăn chặn tràn context window của Google Gemini 1.5 Pro</p>
+                <p className="text-[11px] text-slate-500">Ngăn chặn tràn context window của Google Gemini Flash</p>
               </div>
               <div className="flex items-center gap-3">
                 <span className="font-bold text-white font-mono bg-slate-950 px-3 py-1 rounded-lg border border-slate-800">
