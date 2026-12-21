@@ -433,15 +433,13 @@ export async function transcribeAudioWithWhisper(audioBlob, options = {}) {
     whisperModel = 'whisper-1',
   } = options;
 
-  // Lấy API Key từ options, localStorage hoặc biến môi trường
+  // Lấy API Key hợp lệ theo thứ tự: options -> Key cá nhân theo userId -> Key hệ thống (.env)
+  const personalOpenAiKey = getScopedStorageValue('ai_smartmeet_openai_key') ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('openai_api_key') : '');
+  const envOpenAiKey =
+    typeof import.meta !== 'undefined' ? import.meta.env?.VITE_OPENAI_API_KEY : '';
   const apiKey =
-    options.apiKey ||
-    (typeof localStorage !== 'undefined' &&
-      (localStorage.getItem('ai_smartmeet_openai_key') ||
-       localStorage.getItem('openai_api_key'))) ||
-    (typeof import.meta !== 'undefined' &&
-      import.meta.env?.VITE_OPENAI_API_KEY) ||
-    '';
+    [options.apiKey, personalOpenAiKey, envOpenAiKey].find(isUsableApiKey)?.trim() || '';
 
   const hasAudioBlob = audioBlob && audioBlob.size > 0;
   const isGroqKey = apiKey && apiKey.startsWith('gsk_');
@@ -643,6 +641,23 @@ function normalizeSummaryResult(parsed, hostName, aiModel, aiProvider) {
   };
 }
 
+function getScopedStorageValue(baseKey) {
+  if (typeof localStorage === 'undefined') return '';
+  try {
+    const rawProfile = localStorage.getItem('ai_smartmeet_user_profile');
+    const parsedProfile = rawProfile ? JSON.parse(rawProfile) : null;
+    const uid = parsedProfile?.id || parsedProfile?.uid;
+    if (uid) {
+      const scoped = localStorage.getItem(`${baseKey}_${uid}`);
+      if (scoped && scoped.trim()) return scoped.trim();
+      return '';
+    }
+    return (localStorage.getItem(baseKey) || '').trim();
+  } catch (e) {
+    return (localStorage.getItem(baseKey) || '').trim();
+  }
+}
+
 function isUsableApiKey(key) {
   if (!key || typeof key !== 'string') return false;
   const trimmed = key.trim();
@@ -668,24 +683,22 @@ export async function generateMeetingSummaryWithGemini(
     chatMessages = [],
   } = options;
 
-  // Thu thập danh sách Gemini API Key hợp lệ (loại bỏ key mẫu/giả, ưu tiên options -> .env -> localStorage)
-  const localGeminiKey =
-    typeof localStorage !== 'undefined' ? localStorage.getItem('ai_smartmeet_gemini_key') : '';
+  // Thu thập danh sách Gemini API Key hợp lệ (ưu tiên: options -> Key cá nhân theo userId -> Key hệ thống .env)
+  const localGeminiKey = getScopedStorageValue('ai_smartmeet_gemini_key');
   const envGeminiKey =
     typeof import.meta !== 'undefined' ? import.meta.env?.VITE_GEMINI_API_KEY : '';
   const geminiKeyCandidates = Array.from(
-    new Set([options.apiKey, envGeminiKey, localGeminiKey].filter(isUsableApiKey).map((k) => k.trim()))
+    new Set([options.apiKey, localGeminiKey, envGeminiKey].filter(isUsableApiKey).map((k) => k.trim()))
   );
 
-  // Thu thập OpenAI / Groq API Key dự phòng hợp lệ
+  // Thu thập OpenAI / Groq API Key dự phòng hợp lệ (Key cá nhân theo userId -> Key hệ thống .env)
   const localOpenAiKey =
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('ai_smartmeet_openai_key') || localStorage.getItem('openai_api_key')
-      : '';
+    getScopedStorageValue('ai_smartmeet_openai_key') ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('openai_api_key') : '');
   const envOpenAiKey =
     typeof import.meta !== 'undefined' ? import.meta.env?.VITE_OPENAI_API_KEY : '';
   const llmFallbackKey =
-    [options.openAiKey, envOpenAiKey, localOpenAiKey].find(isUsableApiKey)?.trim() || '';
+    [options.openAiKey, localOpenAiKey, envOpenAiKey].find(isUsableApiKey)?.trim() || '';
 
   const validTranscripts = Array.isArray(transcriptList)
     ? transcriptList.filter((item) => item?.text && item.text.trim().length > 0)
@@ -712,11 +725,12 @@ export async function generateMeetingSummaryWithGemini(
           .join('\n')
       : '';
 
-  // Đọc System Prompt tùy chỉnh từ options -> localStorage (Settings) -> mặc định
+  // Đọc System Prompt tùy chỉnh từ options -> localStorage (theo userId) -> mặc định
   const savedPrompt =
-    typeof localStorage !== 'undefined'
+    getScopedStorageValue('ai_smartmeet_system_prompt') ||
+    (typeof localStorage !== 'undefined'
       ? localStorage.getItem('ai_smartmeet_system_prompt')
-      : '';
+      : '');
   const activeSystemPrompt = (
     (typeof options.systemPrompt === 'string' && options.systemPrompt.trim()) ||
     (typeof savedPrompt === 'string' && savedPrompt.trim()) ||

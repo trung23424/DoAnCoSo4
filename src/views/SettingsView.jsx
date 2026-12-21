@@ -69,8 +69,15 @@ export default function SettingsView({ onNavigate, currentUser, onLogout, onUpda
     setProfile,
     savedToast,
     isSaving,
+    hasSystemGeminiKey,
+    hasSystemWhisperKey,
+    clearPersonalApiKeys,
     handleSaveSettings,
   } = useSettingsController(currentUser, onUpdateUser);
+
+  const [showCustomKeys, setShowCustomKeys] = React.useState(
+    () => Boolean(geminiApiKey || openaiApiKey)
+  );
 
   return (
     <div className="flex h-screen bg-slate-50 overflow-hidden font-sans text-slate-800">
@@ -279,7 +286,7 @@ export default function SettingsView({ onNavigate, currentUser, onLogout, onUpda
                     </span>
                   </div>
                   <p className="text-xs text-slate-500 mt-1">
-                    Mô hình Gemini 1.5 Pro xử lý ngữ cảnh dài, tóm tắt tiếng Việt cực tốt
+                    Mô hình Google Gemini Flash xử lý ngữ cảnh dài, tóm tắt tiếng Việt cực tốt
                   </p>
                 </div>
 
@@ -304,74 +311,130 @@ export default function SettingsView({ onNavigate, currentUser, onLogout, onUpda
                 </div>
               </div>
 
-              {/* API Key Input */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
-                {/* Gemini LLM Key */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-700">
-                      Google Gemini API Key (Tóm tắt biên bản)
-                    </label>
-                    <span className="text-[10px] text-blue-700 font-semibold">Tự động Fallback</span>
+              {/* Trạng thái AI Hệ thống & Tùy chọn Key cá nhân (BYOK) */}
+              <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center flex-shrink-0 shadow-xs">
+                    <ShieldCheck className="w-4 h-4" />
                   </div>
-                  <div className="relative">
-                    <input
-                      type={showApiKey ? 'text' : 'password'}
-                      value={geminiApiKey}
-                      onChange={(e) => setGeminiApiKey(e.target.value)}
-                      placeholder="AIzaSy..."
-                      className="w-full pl-4 pr-11 py-2.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-800"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowApiKey((prev) => !prev)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
-                    >
-                      {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-emerald-950">
+                        {geminiApiKey || openaiApiKey
+                          ? 'Đang ưu tiên API Key cá nhân của bạn'
+                          : 'Đang sử dụng AI Hệ thống (Mặc định cho mọi tài khoản)'}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                        {hasSystemGeminiKey || hasSystemWhisperKey ? 'Sẵn sàng' : 'Chế độ Fallback'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-emerald-800/80 mt-0.5 leading-relaxed">
+                      Mọi tài khoản đều có thể dùng AI Tóm tắt (Gemini) & Nhận dạng giọng nói (Whisper/LiveSTT) ngay mà không cần tự cấu hình Key.
+                    </p>
                   </div>
                 </div>
 
-                {/* Whisper STT Key (OpenAI hoặc Groq Free) */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-700">
-                      OpenAI Whisper / Groq API Key (STT)
-                    </label>
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
-                      Hỗ trợ Groq Free (gsk_...)
-                    </span>
-                  </div>
-                  <div className="relative">
-                    <input
-                      type={showOpenaiKey ? 'text' : 'password'}
-                      value={openaiApiKey}
-                      onChange={(e) => setOpenaiApiKey(e.target.value)}
-                      placeholder="sk-... (OpenAI) hoặc gsk_... (Groq Free)"
-                      className="w-full pl-4 pr-11 py-2.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-800"
-                    />
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {(geminiApiKey || openaiApiKey) && (
                     <button
                       type="button"
-                      onClick={() => setShowOpenaiKey((prev) => !prev)}
-                      className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      onClick={clearPersonalApiKeys}
+                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold transition-colors cursor-pointer"
                     >
-                      {showOpenaiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      Dùng lại AI Hệ thống
                     </button>
-                  </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomKeys((prev) => !prev)}
+                    className="px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/60 text-emerald-900 border border-emerald-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                  >
+                    {showCustomKeys ? 'Thu gọn Key cá nhân' : 'Tùy chọn: Dùng Key riêng'}
+                  </button>
                 </div>
               </div>
-              <p className="text-[11px] text-slate-500 italic">
-                * Mẹo: Có thể lấy API Key miễn phí 100% không cần thẻ tại{' '}
-                <a
-                  href="https://console.groq.com/keys"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-blue-700 underline font-medium hover:text-blue-900"
-                >
-                  console.groq.com/keys
-                </a>{' '}
-                để chạy Whisper large-v3 tốc độ cao.
-              </p>
+
+              {/* API Key Input (Tùy chọn nâng cao - mặc định ẩn, không lộ key hệ thống) */}
+              {showCustomKeys && (
+                <div className="space-y-3 pt-2 border-t border-slate-100">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Gemini LLM Key */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-700">
+                          Google Gemini API Key cá nhân (Tùy chọn)
+                        </label>
+                        <span className="text-[10px] text-blue-700 font-semibold">Để trống = Dùng AI Hệ thống</span>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showApiKey ? 'text' : 'password'}
+                          value={geminiApiKey}
+                          onChange={(e) => setGeminiApiKey(e.target.value)}
+                          placeholder="Để trống để dùng AI Hệ thống..."
+                          className="w-full pl-4 pr-11 py-2.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowApiKey((prev) => !prev)}
+                          className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showApiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Whisper STT Key (OpenAI hoặc Groq Free) */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-700">
+                          OpenAI Whisper / Groq Key cá nhân (Tùy chọn)
+                        </label>
+                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                          Hỗ trợ Groq Free (gsk_...)
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <input
+                          type={showOpenaiKey ? 'text' : 'password'}
+                          value={openaiApiKey}
+                          onChange={(e) => setOpenaiApiKey(e.target.value)}
+                          placeholder="Để trống để dùng Whisper Hệ thống..."
+                          className="w-full pl-4 pr-11 py-2.5 text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-600 focus:bg-white text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowOpenaiKey((prev) => !prev)}
+                          className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                        >
+                          {showOpenaiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-slate-500 italic">
+                    * Mẹo: Nếu muốn dùng hạn mức riêng, có thể lấy API Key miễn phí tại{' '}
+                    <a
+                      href="https://console.groq.com/keys"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-blue-700 underline font-medium hover:text-blue-900"
+                    >
+                      console.groq.com/keys
+                    </a>{' '}
+                    hoặc{' '}
+                    <a
+                      href="https://aistudio.google.com/apikey"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-blue-700 underline font-medium hover:text-blue-900"
+                    >
+                      aistudio.google.com/apikey
+                    </a>
+                    . Nếu để trống và bấm Lưu, hệ thống sẽ tự dùng AI chung của SmartMeet.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Prompt Engineering System Prompt */}

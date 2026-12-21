@@ -5,39 +5,67 @@ import { DEFAULT_SUMMARY_PROMPT } from '../services/aiService';
 
 export default function useSettingsController(currentUser, onUpdateUser) {
   const [activeTab, setActiveTab] = useState('ai'); // 'ai' | 'webrtc' | 'devices' | 'profile'
+  const currentUserId = currentUser?.id || currentUser?.uid || '';
+  const isAdminUser = currentUser?.role === 'Admin';
 
-  // AI Settings State
+  const readUserScopedKey = (baseKey, uid) => {
+    if (typeof localStorage === 'undefined') return '';
+    try {
+      if (uid) {
+        return localStorage.getItem(`${baseKey}_${uid}`) || '';
+      }
+      return localStorage.getItem(baseKey) || '';
+    } catch (e) {
+      return '';
+    }
+  };
+
+  // Trạng thái sẵn sàng của AI Hệ thống (chỉ báo boolean, không bao giờ lộ key .env ra UI)
+  const hasSystemGeminiKey = !!(
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY
+  );
+  const hasSystemWhisperKey = !!(
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_OPENAI_API_KEY
+  );
+
+  // AI Settings State (chỉ lưu key cá nhân nếu người dùng tự nhập, KHÔNG nạp sẵn key .env)
   const [whisperModel, setWhisperModel] = useState(defaultSettings.ai.whisperModel);
   const [aiProvider, setAiProvider] = useState(defaultSettings.ai.aiProvider);
   const [geminiApiKey, setGeminiApiKey] = useState(() => {
-    const saved =
-      typeof localStorage !== 'undefined'
-        ? localStorage.getItem('ai_smartmeet_gemini_key')
-        : '';
-    if (saved && !saved.toLowerCase().includes('sample')) return saved;
-    return (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) || '';
+    const saved = readUserScopedKey('ai_smartmeet_gemini_key', currentUserId);
+    return saved && !saved.toLowerCase().includes('sample') ? saved : '';
   });
   const [openaiApiKey, setOpenaiApiKey] = useState(() => {
-    return (
-      (typeof localStorage !== 'undefined' &&
-        localStorage.getItem('ai_smartmeet_openai_key')) ||
-      ''
-    );
+    const saved = readUserScopedKey('ai_smartmeet_openai_key', currentUserId);
+    return saved && !saved.toLowerCase().includes('sample') ? saved : '';
   });
   const [showApiKey, setShowApiKey] = useState(false);
   const [showOpenaiKey, setShowOpenaiKey] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState(() => {
     try {
       const saved =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem('ai_smartmeet_system_prompt')
-          : '';
+        readUserScopedKey('ai_smartmeet_system_prompt', currentUserId) ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem('ai_smartmeet_system_prompt') : '');
       return (saved && saved.trim()) || DEFAULT_SUMMARY_PROMPT;
     } catch (e) {
       return DEFAULT_SUMMARY_PROMPT;
     }
   });
   const [autoRecording, setAutoRecording] = useState(defaultSettings.ai.autoRecording);
+
+  // Đồng bộ lại API Key cá nhân & Prompt khi chuyển đổi tài khoản đăng nhập
+  useEffect(() => {
+    const savedGemini = readUserScopedKey('ai_smartmeet_gemini_key', currentUserId);
+    setGeminiApiKey(savedGemini && !savedGemini.toLowerCase().includes('sample') ? savedGemini : '');
+
+    const savedOpenai = readUserScopedKey('ai_smartmeet_openai_key', currentUserId);
+    setOpenaiApiKey(savedOpenai && !savedOpenai.toLowerCase().includes('sample') ? savedOpenai : '');
+
+    const savedPrompt =
+      readUserScopedKey('ai_smartmeet_system_prompt', currentUserId) ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('ai_smartmeet_system_prompt') : '');
+    setSystemPrompt((savedPrompt && savedPrompt.trim()) || DEFAULT_SUMMARY_PROMPT);
+  }, [currentUserId]);
 
   // WebRTC Settings State
   const [stunServer, setStunServer] = useState(defaultSettings.webrtc.stunServer);
@@ -388,34 +416,67 @@ export default function useSettingsController(currentUser, onUpdateUser) {
     setSystemPrompt(DEFAULT_SUMMARY_PROMPT);
     try {
       if (typeof localStorage !== 'undefined') {
+        if (currentUserId) {
+          localStorage.removeItem(`ai_smartmeet_system_prompt_${currentUserId}`);
+        }
         localStorage.removeItem('ai_smartmeet_system_prompt');
       }
     } catch (e) {}
   };
 
-  // Lưu cài đặt (API Keys & System Prompt vào LocalStorage, Profile vào LocalStorage + Cloud Firestore)
+  // Xóa API Key cá nhân để quay về sử dụng AI Hệ thống mặc định
+  const clearPersonalApiKeys = () => {
+    setGeminiApiKey('');
+    setOpenaiApiKey('');
+    try {
+      if (typeof localStorage !== 'undefined') {
+        if (currentUserId) {
+          localStorage.removeItem(`ai_smartmeet_gemini_key_${currentUserId}`);
+          localStorage.removeItem(`ai_smartmeet_openai_key_${currentUserId}`);
+        }
+        localStorage.removeItem('ai_smartmeet_gemini_key');
+        localStorage.removeItem('ai_smartmeet_openai_key');
+        localStorage.removeItem('openai_api_key');
+      }
+    } catch (e) {}
+  };
+
+  // Lưu cài đặt (API Keys cá nhân & System Prompt theo userId, Profile vào LocalStorage + Cloud Firestore)
   const handleSaveSettings = async (e) => {
     e?.preventDefault();
     if (isSaving) return;
 
     setIsSaving(true);
 
-    // 1. Lưu API Keys & System Prompt vào localStorage
+    const userId = currentUser?.id || currentUser?.uid || '';
+    const geminiStorageKey = userId ? `ai_smartmeet_gemini_key_${userId}` : 'ai_smartmeet_gemini_key';
+    const openaiStorageKey = userId ? `ai_smartmeet_openai_key_${userId}` : 'ai_smartmeet_openai_key';
+    const promptStorageKey = userId ? `ai_smartmeet_system_prompt_${userId}` : 'ai_smartmeet_system_prompt';
+
+    // 1. Lưu API Keys cá nhân & System Prompt vào localStorage (theo từng tài khoản)
     try {
       if (typeof localStorage !== 'undefined') {
-        if (geminiApiKey) localStorage.setItem('ai_smartmeet_gemini_key', geminiApiKey.trim());
-        if (openaiApiKey) localStorage.setItem('ai_smartmeet_openai_key', openaiApiKey.trim());
-        if (systemPrompt && systemPrompt.trim()) {
-          localStorage.setItem('ai_smartmeet_system_prompt', systemPrompt.trim());
+        if (geminiApiKey && geminiApiKey.trim()) {
+          localStorage.setItem(geminiStorageKey, geminiApiKey.trim());
         } else {
-          localStorage.removeItem('ai_smartmeet_system_prompt');
+          localStorage.removeItem(geminiStorageKey);
+        }
+
+        if (openaiApiKey && openaiApiKey.trim()) {
+          localStorage.setItem(openaiStorageKey, openaiApiKey.trim());
+        } else {
+          localStorage.removeItem(openaiStorageKey);
+        }
+
+        if (systemPrompt && systemPrompt.trim()) {
+          localStorage.setItem(promptStorageKey, systemPrompt.trim());
+        } else {
+          localStorage.removeItem(promptStorageKey);
         }
       }
     } catch (lsErr) {
       console.warn('Lỗi lưu LocalStorage API keys:', lsErr);
     }
-
-    const userId = currentUser?.id || currentUser?.uid;
     const cleanProfile = {
       ...profile,
       name: (profile.fullName || profile.name || '').trim(),
@@ -496,6 +557,10 @@ export default function useSettingsController(currentUser, onUpdateUser) {
     setProfile,
     savedToast,
     isSaving,
+    isAdminUser,
+    hasSystemGeminiKey,
+    hasSystemWhisperKey,
+    clearPersonalApiKeys,
     handleSaveSettings,
   };
 }
